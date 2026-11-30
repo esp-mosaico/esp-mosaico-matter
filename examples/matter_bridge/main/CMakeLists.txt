@@ -10,7 +10,7 @@ idf_component_register(SRCS "main.cpp" "bridge_battery.c" "router_config.c" "rou
 if(CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE)
     target_sources(${COMPONENT_LIB} PRIVATE "../../common/app_asr.c")
     idf_component_optional_requires(PRIVATE
-        mosaico_hotplug_bridge mosaico_matter_camera mosaico_ui)
+        mosaico_hotplug_bridge mosaico_matter_camera mosaico_ui bridge_environment)
 endif()
 
 # CONFIG_* is unavailable during IDF's early dependency expansion, so this
