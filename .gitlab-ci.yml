@@ -23,6 +23,14 @@ pre_commit:
 build_firmware:
   stage: build
   image: $CI_REGISTRY/ci/images/idf-v6.2:2
+  parallel:
+    matrix:
+      - FIRMWARE_VARIANT:
+          - matter_hub_claw
+          - matter_hub_xiaozhi
+          - matter_hub_no_agent
+          - matter_bridge
+          - matter_bridge_irisfw
   variables:
     IDF_CCACHE_ENABLE: "1"
     CCACHE_BASEDIR: "$CI_PROJECT_DIR"
@@ -32,24 +40,26 @@ build_firmware:
   script:
     - . tools/ci/setup_idf.sh
     - |
-      for variant in matter_hub_claw matter_hub_xiaozhi matter_hub_no_agent matter_bridge; do
-        project=examples/matter_hub
-        if [ "$variant" = matter_bridge ]; then
-          project=examples/matter_bridge
-        fi
-        # CMake patches managed dependencies; fullclean refuses to remove them.
-        # Reset generated CI files directly so each variant starts fresh.
-        rm -rf "$project/build" "$project/managed_components"
-        rm -f "$project/sdkconfig" "$project/sdkconfig.old"
-        bash tools/ci/build_firmware.sh "$variant"
-        # Save each variant's metadata before the next build replaces it.
-        artifact_dir="build/firmware/configs/$variant"
-        mkdir -p "$artifact_dir"
-        cp "$project/build/flasher_args.json" "$project/sdkconfig" \
-          "$project/dependencies.lock" "$artifact_dir/"
-      done
+      variant="$FIRMWARE_VARIANT"
+      project=examples/matter_hub
+      if [ "$variant" = matter_bridge ] || [ "$variant" = matter_bridge_irisfw ]; then
+        project=examples/matter_bridge
+      fi
+      sdkconfig="$project/sdkconfig"
+      if [ "$variant" = matter_bridge_irisfw ]; then
+        sdkconfig="$project/build/sdkconfig"
+      fi
+      # CMake patches managed dependencies; fullclean refuses to remove them.
+      # Reset generated CI files so each job starts fresh on reused runners.
+      rm -rf "$project/build" "$project/managed_components"
+      rm -f "$project/sdkconfig" "$project/sdkconfig.old"
+      bash tools/ci/build_firmware.sh "$variant"
+      artifact_dir="build/firmware/configs/$variant"
+      mkdir -p "$artifact_dir"
+      cp "$project/build/flasher_args.json" "$sdkconfig" \
+        "$project/dependencies.lock" "$artifact_dir/"
   artifacts:
-    name: "firmware-$CI_COMMIT_SHORT_SHA"
+    name: "firmware-$FIRMWARE_VARIANT-$CI_COMMIT_SHORT_SHA"
     paths:
       - build/firmware/images/
       - build/firmware/configs/

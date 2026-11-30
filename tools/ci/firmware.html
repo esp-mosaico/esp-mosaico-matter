@@ -14,24 +14,74 @@
 </head>
 <body>
   <h1>ESP-Mosaico Matter firmware</h1>
-  <p>Download a merged firmware image for ESP-Mosaico (ESP32-S31, 16 MB flash and PSRAM),
-    then use the <a href="https://mosaico.ai/en/firmware">Mosaico firmware flasher</a> to install it.</p>
-  <h2>Choose firmware</h2>
+  <p>Firmware for ESP-Mosaico (ESP32-S31, 16 MB flash and PSRAM).</p>
+  <p>Matter hub firmware acts as a Matter commissioner and controller, letting you
+    add and control devices through the Web UI or on-device interface.</p>
   <table>
-    <thead><tr><th>Download</th><th>Application</th></tr></thead>
+    <thead>
+      <tr>
+        <th scope="col">Firmware</th>
+        <th scope="col">Features</th>
+      </tr>
+    </thead>
     <tbody>
-      <tr><td><a href="matter_hub_claw.bin" download>matter_hub_claw.bin</a></td><td>Matter hub with Web and on-device control, plus esp-claw chat.</td></tr>
-      <tr><td><a href="matter_hub_xiaozhi.bin" download>matter_hub_xiaozhi.bin</a></td><td>Matter hub with Web and on-device control, plus XiaoZhi voice control.</td></tr>
-      <tr><td><a href="matter_hub_no_agent.bin" download>matter_hub_no_agent.bin</a></td><td>Matter hub with Web and on-device control, without an onboard agent.</td></tr>
-      <tr><td><a href="matter_bridge.bin" download>matter_bridge.bin</a></td><td>Expose accessories and supported GPIO devices to external Matter controllers; configure GPIO devices through esp-claw.
-        <p><strong>Note:</strong> The bridge firmware ships with a test Device Attestation Certificate (DAC)
-          and Certification Declaration (CD). Your Matter ecosystem may display a warning that the device
-          is uncertified during commissioning.</p></td></tr>
+      <tr>
+        <td>Matter bridge</td>
+        <td>Expose accessories and supported GPIO devices to external Matter controllers. Configure GPIO devices with esp-claw.</td>
+      </tr>
+      <tr>
+        <td>Matter hub with CLAW</td>
+        <td>Matter hub with esp-claw chat.</td>
+      </tr>
+      <tr>
+        <td>Matter hub with XiaoZhi</td>
+        <td>Matter hub with XiaoZhi voice control.</td>
+      </tr>
+      <tr>
+        <td>Matter hub without an agent</td>
+        <td>No onboard agent.</td>
+      </tr>
     </tbody>
   </table>
-  <h2>Flash your device</h2>
+  <p>Note: Bridge firmware includes a test Device Attestation Certificate (DAC) and
+    Certification Declaration (CD). Your Matter ecosystem may show an uncertified-device
+    warning during commissioning.</p>
+
+  <h2>Install through Idea Center</h2>
+  <p>Open <a href="https://mosaico.ai/en/software/Rg8pEwBbK4qZ">Matter bridge in Idea Center</a> to install the firmware.
+    Matter hub support is planned for a future release.</p>
+
+  <h2>Flash merged firmware (.bin)</h2>
+  <p>Download a merged image for any of the four variants, then follow the flashing steps below.</p>
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Firmware</th>
+        <th scope="col">Download</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>Matter bridge</td>
+        <td><a href="matter_bridge.bin" download>matter_bridge.bin</a></td>
+      </tr>
+      <tr>
+        <td>Matter hub with CLAW</td>
+        <td><a href="matter_hub_claw.bin" download>matter_hub_claw.bin</a></td>
+      </tr>
+      <tr>
+        <td>Matter hub with XiaoZhi</td>
+        <td><a href="matter_hub_xiaozhi.bin" download>matter_hub_xiaozhi.bin</a></td>
+      </tr>
+      <tr>
+        <td>Matter hub without an agent</td>
+        <td><a href="matter_hub_no_agent.bin" download>matter_hub_no_agent.bin</a></td>
+      </tr>
+    </tbody>
+  </table>
+  <h3>Flashing instructions</h3>
   <ol>
-    <li>Download the <code>.bin</code> for your application above.</li>
+    <li>Download the <code>.bin</code> for your chosen firmware.</li>
     <li>Open the <a href="https://mosaico.ai/en/firmware">Mosaico firmware flasher</a>
       in desktop Chrome, Edge, or another browser with Web Serial support.</li>
     <li>Power off the device and connect its Type-C port with a USB data cable.
@@ -41,14 +91,14 @@
     <li>Select <strong>Start Flashing</strong> and keep the cable connected until it finishes.
       If needed, power the device off and on again after flashing.</li>
   </ol>
-  <p>Flashing may erase saved data. The merged image is written from address <code>0x0</code>;
-    you do not need to choose partition offsets.</p>
-  <p>After flashing, use the on-device setup to connect to Wi-Fi. Open the IP address
-    shown in Settings in a browser to access the Web UI.</p>
-  <p>For commissioning, agent setup, and accessories, see the
+  <p>Flashing may erase saved data. Merged images start at <code>0x0</code>;
+    no separate partition offsets are needed.</p>
+  <p>After flashing, connect to Wi-Fi in on-device Settings. To open the Web UI,
+    enter the IP address shown in Settings into your browser.</p>
+  <p>For commissioning, agent configuration, and accessories, see the
     <a href="@SOURCE_URL@/examples/matter_hub/README.md">Matter hub guide</a> or
     <a href="@SOURCE_URL@/examples/matter_bridge/README.md">Matter bridge guide</a>.</p>
-  <h2>Firmware commits</h2>
+  <h3>Firmware commits</h3>
   <ul>
     @FIRMWARE_COMMITS@
   </ul>

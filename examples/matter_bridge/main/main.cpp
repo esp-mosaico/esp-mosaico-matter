@@ -544,6 +544,9 @@ static void start_iris_usb()
 
 extern "C" void app_main()
 {
+#if CONFIG_ESP_IRIS_ENABLE
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_iris_boot_probe());
+#endif
     ESP_ERROR_CHECK(bridge_memory_init());
     bridge_memory_log("before storage");
     ESP_ERROR_CHECK(nvs_flash_init()); /* Never silently erase Matter identities on error. */
