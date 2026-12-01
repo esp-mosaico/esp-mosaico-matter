@@ -15,7 +15,9 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 #endif
 
 #define CONTROLLER_JOURNAL_PATH_MAX 256U
@@ -427,7 +429,11 @@ static void journal_worker(void *arg)
     }
     controller->journal_worker = NULL;
     xSemaphoreGive(controller->journal_stopped);
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    vTaskDeleteWithCaps(NULL);
+#else
     vTaskDelete(NULL);
+#endif
 }
 #endif
 
@@ -1034,11 +1040,22 @@ esp_err_t ai_create_controller_create(const ai_create_controller_config_t *confi
 #ifdef ESP_PLATFORM
     if (controller->persist_journal) {
         controller->journal_stopped = xSemaphoreCreateBinary();
-        if (!controller->journal_stopped ||
-            xTaskCreate(journal_worker, "ai_journal",
+        BaseType_t journal_task_ok = pdFAIL;
+        if (controller->journal_stopped) {
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+            journal_task_ok = xTaskCreateWithCaps(journal_worker, "ai_journal",
                         CONTROLLER_JOURNAL_TASK_STACK, controller,
                         CONTROLLER_JOURNAL_TASK_PRIORITY,
-                        &controller->journal_worker) != pdPASS) {
+                        &controller->journal_worker,
+                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+            journal_task_ok = xTaskCreate(journal_worker, "ai_journal",
+                        CONTROLLER_JOURNAL_TASK_STACK, controller,
+                        CONTROLLER_JOURNAL_TASK_PRIORITY,
+                        &controller->journal_worker);
+#endif
+        }
+        if (!controller->journal_stopped || journal_task_ok != pdPASS) {
             if (controller->journal_stopped) {
                 vSemaphoreDelete(controller->journal_stopped);
             }

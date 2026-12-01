@@ -7,11 +7,13 @@
 #include <inttypes.h>
 #include <stdlib.h>
 
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "sdkconfig.h"
 
 #define VOICE_COMMAND_QUEUE_DEPTH 8U
 #define VOICE_WORKER_STACK_SIZE   5120U
@@ -296,7 +298,11 @@ static void voice_worker(void *arg)
         process_finish(session, &finish);
     }
     xSemaphoreGive(session->worker_stopped);
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    vTaskDeleteWithCaps(NULL);
+#else
     vTaskDelete(NULL);
+#endif
 }
 
 static esp_err_t session_begin(ai_create_voice_session_handle_t session,
@@ -398,9 +404,15 @@ esp_err_t ai_create_voice_session_create(
         ai_create_voice_session_delete(session);
         return err;
     }
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    BaseType_t created = xTaskCreateWithCaps(voice_worker, "ai_voice",
+        VOICE_WORKER_STACK_SIZE, session, VOICE_WORKER_PRIORITY,
+        &session->worker, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
     BaseType_t created = xTaskCreate(voice_worker, "ai_voice",
         VOICE_WORKER_STACK_SIZE, session, VOICE_WORKER_PRIORITY,
         &session->worker);
+#endif
     if (created != pdPASS) {
         (void)asr_service_register_cb(config->asr, NULL, NULL);
         ai_create_voice_session_delete(session);

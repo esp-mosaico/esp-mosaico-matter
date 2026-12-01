@@ -337,9 +337,16 @@ esp_err_t mosaic_loader_init(const mosaic_loader_config_t* config)
         cleanup_partial_init();
         return err;
     }
-    BaseType_t task_ok
-        = xTaskCreate(loader_task, "mosaic_runtime", MOSAIC_LOADER_TASK_STACK,
-            NULL, MOSAIC_LOADER_TASK_PRIORITY, &s_loader_task);
+    BaseType_t task_ok;
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    task_ok = xTaskCreateWithCaps(loader_task, "mosaic_runtime",
+        MOSAIC_LOADER_TASK_STACK, NULL, MOSAIC_LOADER_TASK_PRIORITY,
+        &s_loader_task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    task_ok = xTaskCreate(loader_task, "mosaic_runtime",
+        MOSAIC_LOADER_TASK_STACK, NULL, MOSAIC_LOADER_TASK_PRIORITY,
+        &s_loader_task);
+#endif
     if (task_ok != pdPASS) {
         ESP_LOGE("mosaic_loader", "Cannot create runtime task with %u-byte stack",
             MOSAIC_LOADER_TASK_STACK);

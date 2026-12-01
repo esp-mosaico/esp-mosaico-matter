@@ -13,12 +13,12 @@
 #include "esp_check.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"
-#include "freertos/idf_additions.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_matter.h"
 #include <app/server/Server.h>
 #include <platform/ESP32/NetworkCommissioningDriver.h>
@@ -476,16 +476,50 @@ static void mount_filesystems()
     esp_vfs_littlefs_conf_t data{};
     data.base_path = "/data"; data.partition_label = "storage";
     data.format_if_mount_failed = !initialized;
-    ESP_ERROR_CHECK(esp_vfs_littlefs_register(&data));
+    err = esp_vfs_littlefs_register(&data);
+    if (err == ESP_FAIL && !data.format_if_mount_failed) {
+        // Firmware layouts can overlap storage. Rebuild an unreadable filesystem,
+        // but propagate allocation and configuration errors without formatting.
+        ESP_LOGW(TAG, "Cannot mount /data; reformatting storage will erase saved application data");
+        data.format_if_mount_failed = true;
+        err = esp_vfs_littlefs_register(&data);
+    }
+    ESP_ERROR_CHECK(err);
     ESP_ERROR_CHECK(nvs_set_u8(boot, "data_mounted", 1)); ESP_ERROR_CHECK(nvs_commit(boot)); nvs_close(boot);
     ESP_ERROR_CHECK(claw_paths_set(CLAW_PATH_DATA, "/data"));
     ESP_ERROR_CHECK(claw_paths_set(CLAW_PATH_SYSTEM, "/system"));
 }
+static esp_err_t clear_residual_softap_mode(void)
+{
+    // Firmware variants share the Wi-Fi driver's NVS state. Clear AP mode
+    // before Matter initializes Wi-Fi, without creating the namespace on first boot.
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("nvs.net80211", NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    ESP_RETURN_ON_ERROR(err, TAG, "Open retained Wi-Fi state");
+    uint8_t opmode = 0;
+    err = nvs_get_u8(handle, "opmode", &opmode);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    ESP_RETURN_ON_ERROR(err, TAG, "Read retained Wi-Fi mode");
+    if (opmode != WIFI_MODE_AP && opmode != WIFI_MODE_APSTA) return ESP_OK;
+
+    ESP_RETURN_ON_ERROR(nvs_open("nvs.net80211", NVS_READWRITE, &handle),
+                        TAG, "Open retained Wi-Fi state for update");
+    err = nvs_set_u8(handle, "opmode", WIFI_MODE_STA);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    ESP_RETURN_ON_ERROR(err, TAG, "Clear retained SoftAP mode");
+    ESP_LOGI(TAG, "Cleared retained SoftAP mode");
+    return ESP_OK;
+}
+
 extern "C" void app_main()
 {
     ESP_ERROR_CHECK(bridge_memory_init());
     bridge_memory_log("before storage");
     ESP_ERROR_CHECK(nvs_flash_init()); /* Never silently erase Matter identities on error. */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(clear_residual_softap_mode());
     mount_filesystems();
     bridge_memory_log("after storage");
     s_config_lock = xSemaphoreCreateMutex();
@@ -554,6 +588,14 @@ extern "C" void app_main()
 #endif
     ESP_ERROR_CHECK(http_server_init(&http));
     ESP_ERROR_CHECK(bridge_core_start(s_matter_core));
+    {
+        wifi_mode_t mode = WIFI_MODE_NULL;
+        if (esp_wifi_get_mode(&mode) == ESP_OK &&
+            (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA)) {
+            ESP_LOGW(TAG, "Clearing unexpected SoftAP Wi-Fi mode (%d) -> STA", (int)mode);
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_mode(WIFI_MODE_STA));
+        }
+    }
     ESP_ERROR_CHECK(http_server_matter_set_bridge(s_matter_core, s_matter_dev_mngr));
     const claw_matter_bridge_config_t bridge_config = {
         .core = s_matter_core,
