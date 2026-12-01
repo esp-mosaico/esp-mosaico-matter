@@ -37,6 +37,7 @@ typedef struct mosaic_event {
     mosaic_event_type_t type;
     int64_t timestamp_us;
     union {
+        uint32_t start_arg;
         struct {
             uint16_t action_id;
             uint32_t arg;
@@ -107,6 +108,8 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us);
 
 esp_err_t mosaic_runtime_request_app(
     mosaic_runtime_handle_t runtime, const char* name);
+esp_err_t mosaic_runtime_request_app_with_arg(
+    mosaic_runtime_handle_t runtime, const char* name, uint32_t start_arg);
 /** Request the active App's authored back action on the runtime owner task. */
 esp_err_t mosaic_runtime_back(mosaic_runtime_handle_t runtime);
 /** Dispatches a platform-originated pointer sample to app logic only. */

@@ -150,6 +150,17 @@ static void show_dashboard(esp_gsp_handle_t ui)
     (void)matter_home_refresh(ui);
 }
 
+static void matter_enter_scan(esp_gsp_handle_t ui)
+{
+    if (s_app.core == NULL) {
+        show_dashboard(ui);
+        (void)esp_gsp_set_text(ui, GSP_BIND_MATTER_DEVICE_COUNT, "Matter controller unavailable");
+        return;
+    }
+    set_view(ui, MATTER_VIEW_SCAN);
+    matter_commissioning_start_scan(ui);
+}
+
 static void matter_tick(esp_gsp_handle_t ui, void *user_ctx)
 {
     (void)user_ctx;
@@ -179,17 +190,23 @@ static void matter_tick(esp_gsp_handle_t ui, void *user_ctx)
         show_dashboard(ui);
     }
 
+#if MOSAIC_HUB_QUICK_SETTINGS
+    if (s_app.view == MATTER_VIEW_SCAN) {
+        matter_commissioning_refresh_torch(ui);
+    }
+#endif
     char scanned_code[MATTER_SETUP_CODE_MAX] = {};
     if (s_app.view == MATTER_VIEW_SCAN &&
         matter_commissioning_take_scanned_code(scanned_code,
                                                sizeof(scanned_code))) {
+        matter_commissioning_stop_scan(ui);
         set_view(ui, MATTER_VIEW_PROGRESS);
         matter_commissioning_begin(ui, scanned_code);
     }
 #endif
 }
 
-static void matter_started(esp_gsp_handle_t ui)
+static void matter_started(esp_gsp_handle_t ui, bool scan)
 {
 #if defined(ESP_PLATFORM)
     ESP_LOGI("matter_app",
@@ -225,6 +242,10 @@ static void matter_started(esp_gsp_handle_t ui)
         }
     }
 
+    if (scan) {
+        matter_enter_scan(ui);
+        return;
+    }
     set_view(ui, MATTER_VIEW_DASHBOARD);
     if (!s_app.manager) {
         esp_gsp_set_text(ui, GSP_BIND_MATTER_DEVICE_COUNT,
@@ -291,9 +312,15 @@ static bool handle_call(esp_gsp_handle_t ui,
 {
     switch (call->action) {
     case GSP_MATTER_ACTION_MATTER_ADD:
-        set_view(ui, MATTER_VIEW_SCAN);
-        matter_commissioning_start_scan(ui);
+        matter_enter_scan(ui);
         return true;
+#if MOSAIC_HUB_QUICK_SETTINGS
+    case GSP_MATTER_ACTION_MATTER_SCAN_TORCH_TOGGLE:
+        if (s_app.view == MATTER_VIEW_SCAN) {
+            matter_commissioning_toggle_torch(ui);
+        }
+        return true;
+#endif
     case GSP_MATTER_ACTION_MATTER_SCAN_CANCEL:
         show_dashboard(ui);
         return true;
@@ -427,7 +454,7 @@ static void matter_event(esp_gsp_handle_t ui,
     if (!event) return;
     switch (event->type) {
     case MOSAIC_EVENT_START:
-        matter_started(ui);
+        matter_started(ui, event->data.start_arg == MOSAIC_MATTER_START_SCAN);
         break;
     case MOSAIC_EVENT_STOP:
         matter_stopped(ui);

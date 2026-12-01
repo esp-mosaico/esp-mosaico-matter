@@ -23,6 +23,7 @@ struct mosaic_runtime_t {
     mosaic_runtime_config_t config;
     const mosaic_app_descriptor_t* active;
     const mosaic_app_descriptor_t* pending;
+    uint32_t pending_start_arg;
     const mosaic_app_descriptor_t* history[MOSAIC_RUNTIME_APP_HISTORY_MAX];
     size_t history_count;
     bool pending_push_history;
@@ -57,6 +58,13 @@ static esp_err_t dispatch(
         runtime->config.platform_ctx, runtime->platform_app, event);
 }
 
+static void set_pending_app(mosaic_runtime_handle_t runtime,
+    const mosaic_app_descriptor_t* app, uint32_t start_arg)
+{
+    runtime->pending = app;
+    runtime->pending_start_arg = start_arg;
+}
+
 static void on_platform_ui_event(void* user_ctx, const esp_gsp_event_t* event)
 {
     mosaic_runtime_handle_t runtime = user_ctx;
@@ -84,7 +92,7 @@ static void on_platform_ui_event(void* user_ctx, const esp_gsp_event_t* event)
         const mosaic_app_descriptor_t* target = NULL;
         if (event->action_id == runtime->active->back_action &&
                 runtime->history_count != 0) {
-            runtime->pending = runtime->history[runtime->history_count - 1U];
+            set_pending_app(runtime, runtime->history[runtime->history_count - 1U], 0);
             runtime->pending_pop_history = true;
             return;
         }
@@ -102,7 +110,7 @@ static void on_platform_ui_event(void* user_ctx, const esp_gsp_event_t* event)
                 return;
             }
             if (handled) {
-                runtime->pending = mosaic_app_descriptor_for_name(next_app);
+                set_pending_app(runtime, mosaic_app_descriptor_for_name(next_app), 0);
                 if (runtime->pending == NULL &&
                         runtime->pending_error == ESP_OK) {
                     runtime->pending_error = ESP_ERR_NOT_FOUND;
@@ -127,7 +135,7 @@ static void on_platform_ui_event(void* user_ctx, const esp_gsp_event_t* event)
                 runtime->history[runtime->history_count++] = runtime->active;
                 runtime->pending_push_history = true;
             }
-            runtime->pending = target;
+            set_pending_app(runtime, target, 0);
         }
         return;
     }
@@ -142,7 +150,8 @@ static void on_platform_ui_event(void* user_ctx, const esp_gsp_event_t* event)
 }
 
 static esp_err_t open_app(
-    mosaic_runtime_handle_t runtime, const mosaic_app_descriptor_t* descriptor)
+    mosaic_runtime_handle_t runtime, const mosaic_app_descriptor_t* descriptor,
+    uint32_t start_arg)
 {
     mosaic_platform_app_handle_t platform_app = NULL;
     esp_err_t err
@@ -160,7 +169,7 @@ static esp_err_t open_app(
     }
     runtime->platform_app = platform_app;
     runtime->active = descriptor;
-    runtime->pending = NULL;
+    set_pending_app(runtime, NULL, 0);
     clear_timers(runtime);
 
     const mosaic_app_package_t* package
@@ -179,6 +188,7 @@ static esp_err_t open_app(
     const mosaic_event_t event = {
         .type = MOSAIC_EVENT_START,
         .timestamp_us = runtime->now_us,
+        .data.start_arg = start_arg,
     };
     err = dispatch(runtime, &event);
     if (err != ESP_OK) {
@@ -195,7 +205,7 @@ static esp_err_t open_app(
 }
 
 static esp_err_t replace_app(mosaic_runtime_handle_t runtime,
-    const mosaic_app_descriptor_t* descriptor)
+    const mosaic_app_descriptor_t* descriptor, uint32_t start_arg)
 {
     mosaic_platform_app_handle_t platform_app = NULL;
     esp_err_t err = runtime->config.platform->replace_app(
@@ -206,12 +216,13 @@ static esp_err_t replace_app(mosaic_runtime_handle_t runtime,
     }
     runtime->platform_app = platform_app;
     runtime->active = descriptor;
-    runtime->pending = NULL;
+    set_pending_app(runtime, NULL, 0);
     runtime->stop_dispatched = false;
     clear_timers(runtime);
     const mosaic_event_t event = {
         .type = MOSAIC_EVENT_START,
         .timestamp_us = runtime->now_us,
+        .data.start_arg = start_arg,
     };
     return dispatch(runtime, &event);
 }
@@ -220,7 +231,7 @@ static esp_err_t close_app(mosaic_runtime_handle_t runtime)
 {
     if (runtime->platform_app == NULL) {
         runtime->active = NULL;
-        runtime->pending = NULL;
+        set_pending_app(runtime, NULL, 0);
         runtime->stop_dispatched = false;
         clear_timers(runtime);
         return ESP_OK;
@@ -243,7 +254,7 @@ static esp_err_t close_app(mosaic_runtime_handle_t runtime)
     }
     runtime->platform_app = NULL;
     runtime->active = NULL;
-    runtime->pending = NULL;
+    set_pending_app(runtime, NULL, 0);
     runtime->stop_dispatched = false;
     clear_timers(runtime);
     return ESP_OK;
@@ -293,7 +304,7 @@ esp_err_t mosaic_runtime_start(
     runtime->pending_pop_history = false;
     const mosaic_app_descriptor_t* descriptor
         = mosaic_app_descriptor_for_name(initial_app);
-    return descriptor != NULL ? open_app(runtime, descriptor)
+    return descriptor != NULL ? open_app(runtime, descriptor, 0)
                               : ESP_ERR_NOT_FOUND;
 }
 
@@ -360,6 +371,7 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us)
     }
     if (runtime->pending != NULL && runtime->pending != runtime->active) {
         const mosaic_app_descriptor_t* target = runtime->pending;
+        const uint32_t start_arg = runtime->pending_start_arg;
         const mosaic_app_descriptor_t* previous = runtime->active;
         const bool pushed_history = runtime->pending_push_history;
         const bool popped_history = runtime->pending_pop_history;
@@ -376,13 +388,13 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us)
             err = dispatch(runtime, &stop_event);
             if (err == ESP_OK) {
                 target_open_attempted = true;
-                err = replace_app(runtime, target);
+                err = replace_app(runtime, target, start_arg);
             }
         } else {
             err = close_app(runtime);
             if (err == ESP_OK) {
                 target_open_attempted = true;
-                err = open_app(runtime, target);
+                err = open_app(runtime, target, start_arg);
             }
         }
         if (err != ESP_OK) {
@@ -394,9 +406,10 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us)
             }
             runtime->pending_push_history = false;
             runtime->pending_pop_history = false;
-            esp_err_t fallback_err = open_app(runtime, previous);
+            set_pending_app(runtime, NULL, 0);
+            esp_err_t fallback_err = open_app(runtime, previous, 0);
             if (fallback_err != ESP_OK && previous != mosaic_app_root()) {
-                (void)open_app(runtime, mosaic_app_root());
+                (void)open_app(runtime, mosaic_app_root(), 0);
             }
             return err;
         }
@@ -417,6 +430,12 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us)
 esp_err_t mosaic_runtime_request_app(
     mosaic_runtime_handle_t runtime, const char* name)
 {
+    return mosaic_runtime_request_app_with_arg(runtime, name, 0);
+}
+
+esp_err_t mosaic_runtime_request_app_with_arg(
+    mosaic_runtime_handle_t runtime, const char* name, uint32_t start_arg)
+{
     if (runtime == NULL || name == NULL || runtime->active == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -428,7 +447,7 @@ esp_err_t mosaic_runtime_request_app(
     runtime->history_count = 0;
     runtime->pending_push_history = false;
     runtime->pending_pop_history = false;
-    runtime->pending = descriptor;
+    set_pending_app(runtime, descriptor, start_arg);
     return ESP_OK;
 }
 

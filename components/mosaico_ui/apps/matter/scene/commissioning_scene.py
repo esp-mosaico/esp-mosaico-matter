@@ -1,11 +1,34 @@
 # SPDX-FileCopyrightText: 2026 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
 
+import os
+from pathlib import Path
+
 from scene_common import button, container, image, label, layer
 from layout import header
 
 ASSETS = "../../../common/assets"
 CAMERA_CANVAS = "camera_canvas_fullscreen.png"
+FLASH_ICONS = (Path(__file__).resolve().parents[5] / "third_party/esp-mosaico-claw"
+               / "components/mosaic_ui/apps/camera/scene")
+
+
+def add_scan_torch(objs, scan):
+    torch = len(objs)
+    tile = button(scan, 396, 12, 72, 48, "", bg="#242425", radius=24,
+                  name="matter_scan_torch", callback="matter_scan_torch_toggle")
+    tile["bind"] = "matter_scan_torch_color"
+    tile["bind_target"] = "color"
+    tile["enabled"] = False
+    objs.append(tile)
+    for state in ("off", "on"):
+        icon = image(torch, f"{FLASH_ICONS}/camera_flash_{state}.png", 24, 12, 24, 24,
+                     name=f"matter_scan_torch_{state}",
+                     bind=f"matter_scan_torch_{state}_visible")
+        icon["bind_target"] = "visible"
+        icon["hidden"] = state == "on"
+        objs.append(icon)
+
 
 def add_commissioning(objs, root):
     scan = len(objs)
@@ -19,6 +42,8 @@ def add_commissioning(objs, root):
                        size=32, callback="matter_scan_cancel"))
     objs.append(label(scan, 96, 18, 288, 34, "Scan Matter QR code", size=24,
                       align="center"))
+    if os.environ.get("MOSAIC_HUB_QUICK_SETTINGS") == "1":
+        add_scan_torch(objs, scan)
     objs.append(button(scan, 120, 420, 240, 48, "Enter code manually",
                        bg="#242425", radius=24, callback="matter_manual"))
     missing = len(objs)

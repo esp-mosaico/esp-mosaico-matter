@@ -36,4 +36,6 @@ void mosaic_hub_request_board_insert(
     const char *open_app_name);
 
 /** Thread-safe request to show or restore the left Quick Settings camera slot. */
+#if !MOSAIC_HUB_QUICK_SETTINGS
 void mosaic_hub_request_quick_slot_camera(char side, bool occupied);
+#endif

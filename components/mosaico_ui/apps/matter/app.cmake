@@ -17,6 +17,11 @@ set(MOSAIC_APP_SCENE_SOURCES
     scene/layout.py
     ../../common/device_home_scene.py
     ../../common/device_detail_scene.py)
+if(MOSAIC_HUB_QUICK_SETTINGS)
+    list(APPEND MOSAIC_APP_SCENE_SOURCES
+        ../../../../third_party/esp-mosaico-claw/components/mosaic_ui/apps/camera/scene/camera_flash_off.png
+        ../../../../third_party/esp-mosaico-claw/components/mosaic_ui/apps/camera/scene/camera_flash_on.png)
+endif()
 set(MOSAIC_APP_GENERATED_HEADERS matter_templates.h)
 set(MOSAIC_APP_LOGIC NATIVE)
 set(MOSAIC_APP_TICK_MS 100)

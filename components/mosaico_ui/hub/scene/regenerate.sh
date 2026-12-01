@@ -23,7 +23,8 @@ PROFILE="${MOSAIC_SCENE_PROFILE:-$(cd ../../common && pwd)/mosaic_rgb565_auto.ya
 HUB_DIR="$(cd .. && pwd)"
 GENERATED_DIR="${MOSAIC_GENERATED_DIR:-$HUB_DIR/generated}"
 
-python3 gen_scenes.py
+mkdir -p "$GENERATED_DIR"
+python3 gen_scenes.py "$GENERATED_DIR/mosaic_hub_quick_layout.h"
 
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
@@ -32,9 +33,11 @@ trap 'rm -rf "$OUT"' EXIT
     --profile "$PROFILE" \
     -o "$OUT"
 
+# gspc bundle assigns font asset IDs in member order, matching scene font indices.
+mapfile -t FONT_FILES < <(printf '%s\n' "$OUT"/mosaic_hub_font*.gfb | sort -V)
 "$GSPC" bundle -o "$GENERATED_DIR/hub_480.gspb" \
     "$OUT/mosaic_hub.gsb" \
-    "$OUT"/mosaic_hub_font*.gfb \
+    "${FONT_FILES[@]}" \
     "$OUT/mosaic_hub.grb"
 
 cp "$OUT/mosaic_hub_binds.h" "$GENERATED_DIR/mosaic_hub_binds.h"

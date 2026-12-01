@@ -49,7 +49,11 @@ set(FT_DISABLE_ZLIB ON CACHE BOOL "Disable FreeType external zlib support" FORCE
 
 project(matter_hub VERSION 0.1.0)
 
-if(CONFIG_CAMERA_BUFFER_POOL_ENABLE)
+if(CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE AND
+        (CONFIG_APP_MATTER_HUB_CLAW OR CONFIG_APP_MATTER_HUB_XIAOZHI))
+    set(MATTER_SCAN_FLASH_STATUS ON)
+endif()
+if(CONFIG_CAMERA_BUFFER_POOL_ENABLE OR MATTER_SCAN_FLASH_STATUS)
     include("${CMAKE_CURRENT_LIST_DIR}/components/camera_buffer_pool/cmake/integrate.cmake")
 endif()
 

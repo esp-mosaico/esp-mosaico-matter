@@ -133,7 +133,7 @@ function(mosaic_setup_bundle_generation_for_target
     # optional apps invalidates cached .gspb bundles during incremental builds.
     set(scene_env_stamp "${gen_root}/scene_env.stamp")
     set(scene_env_content
-        "MOSAIC_HUB_AGENT=${hub_agent}\nMOSAIC_HUB_THREAD_BR=${hub_thread_br}\n")
+        "MOSAIC_HUB_AGENT=${hub_agent}\nMOSAIC_HUB_THREAD_BR=${hub_thread_br}\nMOSAIC_HUB_QUICK_SETTINGS=${MOSAIC_HUB_QUICK_SETTINGS}\n")
     set(prev_scene_env_content "")
     if(EXISTS "${scene_env_stamp}")
         file(READ "${scene_env_stamp}" prev_scene_env_content)
@@ -204,7 +204,8 @@ function(mosaic_setup_bundle_generation_for_target
             "ESP_GSP_ROOT=${gsp_dir}"
             "MOSAIC_GENERATED_DIR=${out_dir}"
             "MOSAIC_HUB_AGENT=${hub_agent}"
-            "MOSAIC_HUB_THREAD_BR=${hub_thread_br}")
+            "MOSAIC_HUB_THREAD_BR=${hub_thread_br}"
+            "MOSAIC_HUB_QUICK_SETTINGS=${MOSAIC_HUB_QUICK_SETTINGS}")
         if(DEFINED MOSAIC_SCENE_PROFILE AND
                 NOT MOSAIC_SCENE_PROFILE STREQUAL "")
             if(NOT EXISTS "${MOSAIC_SCENE_PROFILE}")

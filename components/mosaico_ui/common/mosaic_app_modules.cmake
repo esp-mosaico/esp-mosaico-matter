@@ -37,6 +37,12 @@ endfunction()
 
 function(mosaic_collect_app_modules root binary_dir)
     mosaic_get_product_app_manifests("${root}" app_manifests)
+    set(MOSAIC_HUB_QUICK_SETTINGS 0)
+    if("${root}/apps/matter/app.cmake" IN_LIST app_manifests AND
+            ("${root}/apps/ai_create/app.cmake" IN_LIST app_manifests OR
+             "${root}/apps/xiaozhi/app.cmake" IN_LIST app_manifests))
+        set(MOSAIC_HUB_QUICK_SETTINGS 1)
+    endif()
     list(SORT app_manifests)
     set(_hub_manifest "${root}/hub/app.cmake")
     if("${_hub_manifest}" IN_LIST app_manifests)
@@ -186,4 +192,5 @@ function(mosaic_collect_app_modules root binary_dir)
     set(MOSAIC_APP_LOGIC_REL_PATHS "${logic_rel_paths}" PARENT_SCOPE)
     set(MOSAIC_APP_INCLUDE_DIRS "${include_dirs}" PARENT_SCOPE)
     set(MOSAIC_APP_REGISTRY_SOURCE "${registry_source}" PARENT_SCOPE)
+    set(MOSAIC_HUB_QUICK_SETTINGS "${MOSAIC_HUB_QUICK_SETTINGS}" PARENT_SCOPE)
 endfunction()

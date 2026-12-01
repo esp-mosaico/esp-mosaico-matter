@@ -10,7 +10,7 @@ def add_home(objs, root):
     objs.append(layer(root, 0, 0, 480, 480, name="matter_dashboard",
                       bind="matter_dashboard_visible"))
     header(objs, dashboard, "Home")
-    objs.append(label(dashboard, 22, 56, 214, 24, "0 devices", size=16,
+    objs.append(label(dashboard, 22, 56, 330, 24, "0 devices", size=16,
                       color="#91919B", bind="matter_device_count"))
     objs.append(button(dashboard, 374, 26, 86, 44, "+ Add",
                        bg="#FF4C01", radius=22, size=18,

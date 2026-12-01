@@ -25,6 +25,19 @@
 #include "freertos/portmacro.h"
 #include "mosaic_loader.h"
 #include "weather_service.h"
+#if MOSAIC_HUB_QUICK_SETTINGS
+#include "mosaico_module_mgr.h"
+#include "mosaic_runtime.h"
+#endif
+#endif
+
+#if MOSAIC_HUB_QUICK_SETTINGS
+#include "mosaic_hub_quick_layout.h"
+#else
+#define MOSAIC_QUICK_WLAN_RECT { 34, 62, 72, 72 }
+#define MOSAIC_QUICK_VIBRATION_RECT { 138, 246, 72, 72 }
+#define MOSAIC_QUICK_VOLUME_RECT { 270, 298, 72, 152 }
+#define MOSAIC_QUICK_BRIGHTNESS_RECT { 374, 298, 72, 152 }
 #endif
 
 #define MOSAIC_CLOCK_TICK_MS        1000U
@@ -109,8 +122,10 @@ static char s_insert_open_app_name[MOSAIC_INSERT_APP_NAME_MAX];
 static bool s_lock_charge_known;
 static bool s_lock_was_charging;
 static mosaic_hub_insert_request_t s_insert_request;
+#if !MOSAIC_HUB_QUICK_SETTINGS
 static bool s_quick_slot_l_camera_pending;
 static bool s_quick_slot_l_camera_occupied;
+#endif
 #if defined(ESP_PLATFORM)
 static portMUX_TYPE s_battery_stage_lock = portMUX_INITIALIZER_UNLOCKED;
 #define MOSAIC_HUB_BATT_LOCK()   portENTER_CRITICAL(&s_battery_stage_lock)
@@ -299,6 +314,7 @@ void mosaic_hub_request_board_insert(
     MOSAIC_HUB_INSERT_UNLOCK();
 }
 
+#if !MOSAIC_HUB_QUICK_SETTINGS
 void mosaic_hub_request_quick_slot_camera(char side, bool occupied)
 {
     if (side != 'L') {
@@ -335,6 +351,48 @@ static bool mosaic_hub_take_quick_slot_camera(bool *out_occupied)
     MOSAIC_HUB_INSERT_UNLOCK();
     return pending;
 }
+#elif defined(ESP_PLATFORM)
+static void mosaic_hub_sync_app_slots(esp_gsp_handle_t ui, bool initial)
+{
+    static const struct {
+        mosaico_module_mgr_slot_t slot;
+        gsp_component_key_t empty;
+        gsp_component_key_t occupied;
+    } slots[] = {
+        { MOSAICO_MODULE_MGR_SLOT_LEFT, GSP_OBJ_KEY_QUICK_SLOT_L_EMPTY,
+          GSP_OBJ_KEY_QUICK_SLOT_L_OCCUPIED },
+        { MOSAICO_MODULE_MGR_SLOT_RIGHT, GSP_OBJ_KEY_QUICK_SLOT_R_EMPTY,
+          GSP_OBJ_KEY_QUICK_SLOT_R_OCCUPIED },
+    };
+    static bool inserted[sizeof(slots) / sizeof(slots[0])];
+    static bool applied[sizeof(slots) / sizeof(slots[0])];
+    for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); ++i) {
+        mosaico_module_mgr_info_t info;
+        bool next = inserted[i];
+        if (mosaico_module_mgr_get_info(slots[i].slot, &info) == ESP_OK) {
+            if (info.presence == MOSAICO_MODULE_PRESENCE_ABSENT) {
+                next = false;
+            } else if (info.presence == MOSAICO_MODULE_PRESENCE_PRESENT ||
+                        info.owner_state == MOSAICO_MODULE_OWNER_CLAIMED ||
+                        info.owner_state == MOSAICO_MODULE_OWNER_RESTORING) {
+                /* A lease can suspend EEPROM probes, even while occupied. */
+                next = true;
+            }
+        }
+        if (initial || !applied[i] || next != inserted[i]) {
+            const gsp_component_update_t updates[] = {
+                { slots[i].empty, GSP_COMPONENT_PROP_VISIBLE,
+                  { .type = GSP_VALUE_BOOL, .data.boolean = !next } },
+                { slots[i].occupied, GSP_COMPONENT_PROP_VISIBLE,
+                  { .type = GSP_VALUE_BOOL, .data.boolean = next } },
+            };
+            applied[i] = esp_gsp_component_set_many(
+                ui, updates, sizeof(updates) / sizeof(updates[0])) == ESP_GSP_OK;
+            inserted[i] = next;
+        }
+    }
+}
+#endif
 
 static bool mosaic_hub_take_insert_request(
     mosaic_hub_insert_request_t *out_request)
@@ -369,18 +427,12 @@ esp_err_t mosaico_ui_haptic_feedback(uint32_t duration_ms)
 
 static void mosaic_hub_quick_toggle_render(
     esp_gsp_handle_t ui, gsp_component_key_t tile,
-    gsp_component_key_t off_icon, gsp_component_key_t on_icon, bool enabled,
-    uint32_t enabled_color)
+    bool enabled, uint32_t enabled_color)
 {
     /* Hub bundles use the RGB565 profile; runtime color updates must use the
      * scene-native representation rather than the source RGB888 literals. */
     (void)esp_gsp_component_set_color(
         ui, tile, enabled ? enabled_color : UINT32_C(0x39E7));
-    /* The *_active assets are orange and disappear against the selected
-     * orange tile. Keep the white glyph for both states; tile color alone
-     * communicates enabled versus disabled, matching the web control center. */
-    (void)esp_gsp_component_set_visible(ui, off_icon, true);
-    (void)esp_gsp_component_set_visible(ui, on_icon, false);
 }
 
 static void mosaic_hub_quick_level_render(
@@ -394,28 +446,21 @@ static void mosaic_hub_quick_level_render(
 
 static void mosaic_hub_quick_render(esp_gsp_handle_t ui)
 {
-    mosaic_hub_quick_toggle_render(ui, GSP_OBJ_KEY_QUICK_WLAN,
-        GSP_OBJ_KEY_QUICK_WLAN_OFF, GSP_OBJ_KEY_QUICK_WLAN_ON, s_quick_wlan,
-        UINT32_C(0xFA60));
+    mosaic_hub_quick_toggle_render(ui, GSP_OBJ_KEY_QUICK_WLAN, s_quick_wlan,
+                                   UINT32_C(0xFA60));
+#if !MOSAIC_HUB_QUICK_SETTINGS
     mosaic_hub_quick_toggle_render(ui, GSP_OBJ_KEY_QUICK_JOIN,
-        GSP_OBJ_KEY_QUICK_JOIN_OFF, GSP_OBJ_KEY_QUICK_JOIN_ON, false,
-        UINT32_C(0xFA60));
+                                   false, UINT32_C(0xFA60));
     mosaic_hub_quick_toggle_render(ui, GSP_OBJ_KEY_QUICK_BLUETOOTH,
-        GSP_OBJ_KEY_QUICK_BLUETOOTH_OFF, GSP_OBJ_KEY_QUICK_BLUETOOTH_ON,
-        false, UINT32_C(0xFA60));
+                                   false, UINT32_C(0xFA60));
     (void)esp_gsp_component_set_color(
         ui, GSP_OBJ_KEY_QUICK_LOW_POWER,
         UINT32_C(0x39E7));
     mosaic_hub_quick_toggle_render(ui, GSP_OBJ_KEY_QUICK_RINGTONE,
-        GSP_OBJ_KEY_QUICK_RINGTONE_OFF, GSP_OBJ_KEY_QUICK_RINGTONE_ON,
-        false, UINT32_C(0xF9C6));
-    (void)esp_gsp_component_set_visible(
-        ui, GSP_OBJ_KEY_QUICK_RINGTONE_OFF, true);
-    (void)esp_gsp_component_set_visible(
-        ui, GSP_OBJ_KEY_QUICK_RINGTONE_ON, false);
+                                   false, UINT32_C(0xF9C6));
+#endif
     mosaic_hub_quick_toggle_render(ui, GSP_OBJ_KEY_QUICK_VIBRATION,
-        GSP_OBJ_KEY_QUICK_VIBRATION_OFF, GSP_OBJ_KEY_QUICK_VIBRATION_ON,
-        s_quick_vibration, UINT32_C(0xFA60));
+                                   s_quick_vibration, UINT32_C(0xFA60));
 }
 
 static bool mosaic_hub_agent_is_configured(
@@ -460,8 +505,6 @@ static void mosaic_hub_system_status_apply(
         ui, GSP_BIND_QUICK_STATUS_AGENT, s_agent_configured);
     mosaic_hub_quick_toggle_render(
         ui, GSP_OBJ_KEY_QUICK_VIBRATION,
-        GSP_OBJ_KEY_QUICK_VIBRATION_OFF,
-        GSP_OBJ_KEY_QUICK_VIBRATION_ON,
         s_quick_vibration, UINT32_C(0xFA60));
 }
 
@@ -669,7 +712,6 @@ static void mosaic_hub_wifi_apply(
         s_quick_wlan = network->desired_enabled;
         mosaic_hub_quick_toggle_render(
             ui, GSP_OBJ_KEY_QUICK_WLAN,
-            GSP_OBJ_KEY_QUICK_WLAN_OFF, GSP_OBJ_KEY_QUICK_WLAN_ON,
             s_quick_wlan, UINT32_C(0xFA60));
     }
 }
@@ -1022,6 +1064,16 @@ bool mosaic_hub_handle_action(uint16_t action_id)
         /* The Wi-Fi publish drives both the tile and status icon. */
         return true;
     }
+#if MOSAIC_HUB_QUICK_SETTINGS
+    if (action_id == GSP_ACT_ID_QUICK_SCAN_MATTER) {
+#if defined(ESP_PLATFORM)
+        if (mosaic_loader_request_matter_scan() != ESP_OK) {
+            mosaic_hub_quick_feedback("Try again");
+        }
+#endif
+        return true;
+    }
+#else
     if (action_id == GSP_ACT_ID_QUICK_JOIN_TOGGLE) {
         /* Reserved control: the current board has no Join backend. */
         mosaic_hub_quick_feedback("Not Supported");
@@ -1042,6 +1094,7 @@ bool mosaic_hub_handle_action(uint16_t action_id)
         mosaic_hub_quick_feedback("Not Supported");
         return true;
     }
+#endif
     if (action_id == GSP_ACT_ID_QUICK_VIBRATION_TOGGLE) {
         const bool next = !s_quick_vibration;
         const esp_err_t err = mosaic_settings_set_vibration(next);
@@ -1074,24 +1127,48 @@ bool mosaic_hub_handle_action(uint16_t action_id)
     return false;
 }
 
+typedef struct {
+    int16_t x;
+    int16_t y;
+    int16_t w;
+    int16_t h;
+} mosaic_quick_rect_t;
+
+static const mosaic_quick_rect_t s_volume_rect = MOSAIC_QUICK_VOLUME_RECT;
+static const mosaic_quick_rect_t s_brightness_rect = MOSAIC_QUICK_BRIGHTNESS_RECT;
+
+static bool quick_rect_contains(const mosaic_quick_rect_t *rect, int32_t x, int32_t y)
+{
+    return x >= rect->x && x < rect->x + rect->w &&
+           y >= rect->y && y < rect->y + rect->h;
+}
+
+static bool quick_slider_contains(const mosaic_quick_rect_t *rect, int32_t x, int32_t y)
+{
+    return x >= rect->x && x < rect->x + rect->w &&
+           y >= rect->y && y <= rect->y + rect->h;
+}
+
 static uint16_t mosaic_hub_quick_action_at(int32_t x, int32_t y)
 {
     static const struct {
-        int16_t x;
-        int16_t y;
+        mosaic_quick_rect_t rect;
         uint16_t action;
     } buttons[] = {
-        { 34,  62, GSP_ACT_ID_QUICK_WLAN_TOGGLE },
-        { 138, 62, GSP_ACT_ID_QUICK_JOIN_TOGGLE },
-        { 34, 154, GSP_ACT_ID_QUICK_BLUETOOTH_TOGGLE },
-        { 138, 154, GSP_ACT_ID_QUICK_LOW_POWER_TOGGLE },
-        { 34, 246, GSP_ACT_ID_QUICK_RINGTONE_TOGGLE },
-        { 138, 246, GSP_ACT_ID_QUICK_VIBRATION_TOGGLE },
+        { MOSAIC_QUICK_WLAN_RECT, GSP_ACT_ID_QUICK_WLAN_TOGGLE },
+        { MOSAIC_QUICK_VIBRATION_RECT, GSP_ACT_ID_QUICK_VIBRATION_TOGGLE },
+#if MOSAIC_HUB_QUICK_SETTINGS
+        { MOSAIC_QUICK_SCAN_RECT, GSP_ACT_ID_QUICK_SCAN_MATTER },
+#else
+        { {138, 62, 72, 72}, GSP_ACT_ID_QUICK_JOIN_TOGGLE },
+        { {34, 154, 72, 72}, GSP_ACT_ID_QUICK_BLUETOOTH_TOGGLE },
+        { {138, 154, 72, 72}, GSP_ACT_ID_QUICK_LOW_POWER_TOGGLE },
+        { {34, 246, 72, 72}, GSP_ACT_ID_QUICK_RINGTONE_TOGGLE },
+#endif
     };
     for (size_t index = 0; index < sizeof(buttons) / sizeof(buttons[0]);
          ++index) {
-        if (x >= buttons[index].x && x < buttons[index].x + 72 &&
-            y >= buttons[index].y && y < buttons[index].y + 72) {
+        if (quick_rect_contains(&buttons[index].rect, x, y)) {
             return buttons[index].action;
         }
     }
@@ -1108,9 +1185,9 @@ static bool mosaic_hub_intercept_pointer(
                                    &drawer_open) != ESP_GSP_OK) {
             drawer_open = false;
         }
-        if (drawer_open && y >= 298 && y <= 450) {
-            s_quick_volume_drag = x >= 270 && x < 342;
-            s_quick_brightness_drag = x >= 374 && x < 446;
+        if (drawer_open) {
+            s_quick_volume_drag = quick_slider_contains(&s_volume_rect, x, y);
+            s_quick_brightness_drag = quick_slider_contains(&s_brightness_rect, x, y);
         }
         if (drawer_open && !s_quick_volume_drag &&
             !s_quick_brightness_drag) {
@@ -1135,8 +1212,11 @@ static bool mosaic_hub_intercept_pointer(
             const uint16_t action = s_quick_tap_action;
             s_quick_tap_action = UINT16_MAX;
             s_pointer_down = false;
-            if (action != GSP_ACT_ID_QUICK_VIBRATION_TOGGLE ||
-                    s_quick_vibration) {
+            bool haptic = action != GSP_ACT_ID_QUICK_VIBRATION_TOGGLE || s_quick_vibration;
+#if MOSAIC_HUB_QUICK_SETTINGS
+            haptic = haptic && action != GSP_ACT_ID_QUICK_SCAN_MATTER;
+#endif
+            if (haptic) {
                 (void)mosaico_ui_haptic_feedback(25U);
             }
             (void)mosaic_hub_handle_action(action);
@@ -1150,7 +1230,9 @@ static bool mosaic_hub_intercept_pointer(
      * progress layers. The native slider continues to own drag semantics;
      * these updates only keep the clipped visual fill in sync. */
     if (pressed && (s_quick_brightness_drag || s_quick_volume_drag)) {
-        const int32_t value = ((450 - y) * 100 + 76) / 152;
+        const mosaic_quick_rect_t *rect =
+            s_quick_brightness_drag ? &s_brightness_rect : &s_volume_rect;
+        const int32_t value = ((rect->y + rect->h - y) * 100 + rect->h / 2) / rect->h;
         s_quick_level = value < 0 ? 0 : value > 100 ? 100 : value;
         if (s_quick_brightness_drag) {
             mosaic_hub_quick_level_render(
@@ -1257,10 +1339,12 @@ static void mosaic_hub_battery_tick(esp_gsp_handle_t ui, void *user_ctx)
                 insert_request.capability, insert_request.open_app_name);
         }
     }
+#if !MOSAIC_HUB_QUICK_SETTINGS
     bool slot_camera_occupied = false;
     if (mosaic_hub_take_quick_slot_camera(&slot_camera_occupied)) {
         mosaic_hub_apply_quick_slot_camera(ui, slot_camera_occupied);
     }
+#endif
     mosaic_settings_battery_t battery = {0};
     if (mosaic_hub_battery_take_pending(&battery)) {
         mosaic_hub_battery_apply(ui, &battery);
@@ -1379,10 +1463,14 @@ static void mosaic_hub_notif_bind(esp_gsp_handle_t ui)
     (void)gsp_mosaic_hub_notif_list_set_selected(ui, 0);
 }
 
-static void mosaic_hub_sync_app_slots(esp_gsp_handle_t ui)
+#if MOSAIC_HUB_QUICK_SETTINGS && defined(ESP_PLATFORM)
+static void mosaic_hub_event(esp_gsp_handle_t ui, const struct mosaic_event *event)
 {
-    (void)ui;
+    if (event->type == MOSAIC_EVENT_TIMER) {
+        mosaic_hub_sync_app_slots(ui, false);
+    }
 }
+#endif
 
 static void mosaic_hub_started(esp_gsp_handle_t ui)
 {
@@ -1434,12 +1522,15 @@ static void mosaic_hub_started(esp_gsp_handle_t ui)
     mosaic_hub_weather_refresh(ui);
 #endif
     mosaic_hub_notif_bind(ui);
-    mosaic_hub_sync_app_slots(ui);
     mosaic_hub_quick_render(ui);
+#if MOSAIC_HUB_QUICK_SETTINGS && defined(ESP_PLATFORM)
+    mosaic_hub_sync_app_slots(ui, true);
+#elif !MOSAIC_HUB_QUICK_SETTINGS
     bool slot_camera_occupied = false;
     if (mosaic_hub_take_quick_slot_camera(&slot_camera_occupied)) {
         mosaic_hub_apply_quick_slot_camera(ui, slot_camera_occupied);
     }
+#endif
     (void)esp_gsp_set_input_interceptor(
         ui, mosaic_hub_intercept_pointer, NULL);
     mosaic_hub_start_timers(ui);
@@ -1480,4 +1571,7 @@ const mosaic_app_descriptor_t mosaic_hub_app = {
     .disable_swipe = false,
     .on_started = mosaic_hub_started,
     .on_stopping = mosaic_hub_stopping,
+#if MOSAIC_HUB_QUICK_SETTINGS && defined(ESP_PLATFORM)
+    .on_event = mosaic_hub_event,
+#endif
 };

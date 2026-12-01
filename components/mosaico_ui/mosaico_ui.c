@@ -270,7 +270,9 @@ esp_err_t mosaic_system_configure(const mosaic_system_ops_t *ops)
 static void on_camera_availability(char slot, bool available, void *user_ctx)
 {
     (void)user_ctx;
+#if !MOSAIC_HUB_QUICK_SETTINGS
     mosaic_hub_request_quick_slot_camera(slot, available);
+#endif
     if (!available) {
         return;
     }
