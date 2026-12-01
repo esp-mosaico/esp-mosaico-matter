@@ -43,6 +43,7 @@
 #define BIT_NET_UP (1 << 0)
 
 extern "C" void mosaic_xiaozhi_set_status(const char *status);
+extern "C" void mosaic_xiaozhi_set_pairing_required(bool required);
 extern "C" void mosaic_xiaozhi_set_notice(const char *notice);
 extern "C" void mosaic_xiaozhi_set_emotion(const char *emotion);
 extern "C" void mosaic_xiaozhi_set_chat(const char *role, const char *content);
@@ -184,20 +185,6 @@ static void show_standby_line(const char *text)
     mosaic_xiaozhi_set_chat("system", text);
 }
 
-static void show_activation_hold(void)
-{
-    char code[sizeof(s_activation_code)];
-    char line[sizeof(s_activation_line)];
-    portENTER_CRITICAL(&s_listen_mux);
-    strlcpy(code, s_activation_code, sizeof(code));
-    strlcpy(line, s_activation_line, sizeof(line));
-    portEXIT_CRITICAL(&s_listen_mux);
-
-    mosaic_xiaozhi_set_status(code[0] != '\0' ? code : "Activation");
-    mosaic_xiaozhi_set_emotion("neutral");
-    show_standby_line(line[0] != '\0' ? line : code);
-}
-
 static bool sta_has_ip(void)
 {
     wifi_ap_record_t ap = {};
@@ -218,14 +205,13 @@ static void show_link_state(void)
     if (listening_now()) {
         return;
     }
-    if (activating_now()) {
-        show_activation_hold();
-        return;
-    }
     if (!sta_has_ip()) {
         mosaic_xiaozhi_set_status("No Wi-Fi");
         mosaic_xiaozhi_set_emotion("sad");
         show_standby_line(kNoWifiHint);
+        return;
+    }
+    if (activating_now()) {
         return;
     }
     if (!transport_up_now()) {
@@ -328,7 +314,7 @@ static void link_task(void *arg)
             mosaic_xiaozhi_set_status("Listening");
             continue;
         }
-        if ((bits & BIT_ONLINE) == 0) {
+        if ((bits & BIT_ONLINE) == 0 || listening_now()) {
             continue;
         }
         if (!sta_has_ip() || !transport_up_now()) {
@@ -522,12 +508,6 @@ static bool code_only_activation(const esp_xiaozhi_chat_info_t *info)
 
 static void show_activation(const esp_xiaozhi_chat_info_t *info)
 {
-    if (!code_only_activation(info)) {
-        portENTER_CRITICAL(&s_listen_mux);
-        s_activating = false;
-        portEXIT_CRITICAL(&s_listen_mux);
-        return;
-    }
     char formatted_line[sizeof(s_activation_line)];
     size_t n = 0;
     const char *raw_msg = info->activation_message != nullptr
@@ -553,6 +533,7 @@ static void show_activation(const esp_xiaozhi_chat_info_t *info)
     }
     s_activating = true;
     portEXIT_CRITICAL(&s_listen_mux);
+    mosaic_xiaozhi_set_pairing_required(true);
 
     if (changed) {
         ESP_LOGI(TAG, "activation code: %s", info->activation_code);
@@ -560,24 +541,38 @@ static void show_activation(const esp_xiaozhi_chat_info_t *info)
             ESP_LOGI(TAG, "activation: %s", info->activation_message);
         }
     }
-    show_activation_hold();
 }
 
 /* The code is entered on the Xiaozhi site. Poll until that response no
  * longer includes an activation code. A challenge is left for later. */
 static void wait_for_code_activation(esp_xiaozhi_chat_info_t *info)
 {
-    while (code_only_activation(info)) {
+    if (code_only_activation(info) && sta_has_ip()) {
         show_activation(info);
+    }
+    while (code_only_activation(info)) {
         if (!sta_has_ip()) {
             ESP_LOGI(TAG, "waiting for Wi-Fi before XiaoZhi server info");
             xEventGroupWaitBits(s_net, BIT_NET_UP, pdFALSE, pdTRUE, portMAX_DELAY);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(5000));
+        }
+        if (!sta_has_ip()) {
             continue;
         }
-        vTaskDelay(pdMS_TO_TICKS(5000));
-        esp_err_t err = esp_xiaozhi_chat_get_info(info);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "server info: %s", esp_err_to_name(err));
+        esp_xiaozhi_chat_info_t refreshed = {};
+        const esp_err_t err = esp_xiaozhi_chat_get_info(&refreshed);
+        if (err != ESP_OK || !sta_has_ip()) {
+            esp_xiaozhi_chat_free_info(&refreshed);
+            if (err != ESP_OK) {
+                ESP_LOGW(TAG, "server info: %s", esp_err_to_name(err));
+            }
+            continue;
+        }
+        esp_xiaozhi_chat_free_info(info);
+        *info = refreshed;
+        if (code_only_activation(info)) {
+            show_activation(info);
         }
     }
     portENTER_CRITICAL(&s_listen_mux);
@@ -585,6 +580,7 @@ static void wait_for_code_activation(esp_xiaozhi_chat_info_t *info)
     s_activation_code[0] = '\0';
     s_activation_line[0] = '\0';
     portEXIT_CRITICAL(&s_listen_mux);
+    mosaic_xiaozhi_set_pairing_required(false);
 }
 
 static esp_err_t ensure_transport_events_registered(void)
@@ -803,6 +799,10 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (s_net != nullptr) {
             xEventGroupClearBits(s_net, BIT_NET_UP);
         }
+        portENTER_CRITICAL(&s_listen_mux);
+        s_activation_code[0] = '\0';
+        s_activation_line[0] = '\0';
+        portEXIT_CRITICAL(&s_listen_mux);
         show_link_state();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         if (s_net != nullptr) {
@@ -882,6 +882,32 @@ extern "C" void xiaozhi_voice_toggle_chat(void)
     } else {
         xEventGroupSetBits(link, BIT_ONLINE);
         ESP_LOGI(TAG, "talk: start listening");
+    }
+}
+
+extern "C" void xiaozhi_voice_request_chat(void)
+{
+    if (!sta_has_ip() || activating_now()) {
+        show_link_state();
+        return;
+    }
+    EventGroupHandle_t link = nullptr;
+    if (!voice_ready_link(&link)) {
+        portENTER_CRITICAL(&s_listen_mux);
+        const bool audio_failed = s_audio_failed;
+        portEXIT_CRITICAL(&s_listen_mux);
+        mosaic_xiaozhi_set_status(audio_failed ? "No audio" : "Connecting");
+        return;
+    }
+    if (!transport_up_now()) {
+        show_link_state();
+        return;
+    }
+    portENTER_CRITICAL(&s_listen_mux);
+    const bool busy = s_listening || s_opening;
+    portEXIT_CRITICAL(&s_listen_mux);
+    if (!busy) {
+        xEventGroupSetBits(link, BIT_ONLINE);
     }
 }
 

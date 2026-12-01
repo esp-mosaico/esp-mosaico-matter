@@ -8,7 +8,7 @@ PROFILE="$(pwd)/esp32s31_rgb565_compact.yaml"
 APP_DIR="$(cd .. && pwd)"
 GENERATED_DIR="${MOSAIC_GENERATED_DIR:-$APP_DIR/generated}"
 TARGET_WIDTH="${MOSAIC_WELCOME_WIDTH:-480}"
-SCENES=(welcome_intro welcome_keys welcome_g1 welcome_g2 welcome_g4)
+SCENES=(welcome_intro welcome_keys welcome_g1 welcome_g2)
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 mkdir -p "$OUT/prepared" "$GENERATED_DIR"

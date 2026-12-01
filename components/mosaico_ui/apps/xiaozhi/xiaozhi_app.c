@@ -14,6 +14,8 @@
 #include "mosaic_app_catalog.h"
 #include "mosaic_hub_actions.h"
 #include "mosaic_runtime.h"
+#include "mosaic_setup.h"
+#include "mosaic_xiaozhi_app.h"
 #include "xiaozhi_actions.h"
 #include "xiaozhi_binds.h"
 #include "xiaozhi_objects.h"
@@ -39,6 +41,7 @@ typedef struct {
 typedef struct {
     char status[48];
     char notice[XIAOZHI_TEXT_MAX];
+    bool pairing_required;
 } xiaozhi_chrome_t;
 
 static const char *TAG = "xiaozhi_ui";
@@ -76,6 +79,9 @@ static const struct {
 static char s_emotion[XIAOZHI_EMOTION_MAX] = "neutral";
 /* Render task only. Skips a repeated esp_gsp_set_text of the same face. */
 static char s_published_emotion[XIAOZHI_EMOTION_MAX];
+static mosaic_setup_xiaozhi_pairing_t s_published_pairing;
+static bool s_published_pairing_visible;
+static bool s_visibility_applied;
 static xiaozhi_msg_t s_stage[XIAOZHI_MSG_MAX] = {
     {
         .seq = 1,
@@ -95,6 +101,14 @@ static esp_gsp_list_t s_messages = ESP_GSP_LIST_NONE;
 static esp_gsp_handle_t s_prepared_ui;
 
 extern void xiaozhi_voice_toggle_chat(void) __attribute__((weak));
+extern void xiaozhi_voice_request_chat(void) __attribute__((weak));
+
+void mosaic_xiaozhi_request_chat(void)
+{
+    if (xiaozhi_voice_request_chat != NULL) {
+        xiaozhi_voice_request_chat();
+    }
+}
 
 static void copy_field(char *dst, size_t dst_size, const char *src)
 {
@@ -111,6 +125,13 @@ void mosaic_xiaozhi_set_status(const char *status)
     /* A notice is a one-shot banner. The next state replaces it, otherwise
      * "Connected" stays on screen and Talk never appears to change the line. */
     s_chrome.notice[0] = '\0';
+    portEXIT_CRITICAL(&s_mux);
+}
+
+void mosaic_xiaozhi_set_pairing_required(bool required)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_chrome.pairing_required = required;
     portEXIT_CRITICAL(&s_mux);
 }
 
@@ -274,6 +295,31 @@ static void publish_emotion(esp_gsp_handle_t ui, const char *name)
     copy_field(s_published_emotion, sizeof(s_published_emotion), name);
 }
 
+static void publish_pairing(esp_gsp_handle_t ui)
+{
+    const mosaic_setup_xiaozhi_pairing_t pairing = mosaic_setup_get_xiaozhi_pairing();
+    if (pairing.message == s_published_pairing.message &&
+            strcmp(pairing.code, s_published_pairing.code) == 0) {
+        return;
+    }
+    const bool show_code = pairing.code[0] != '\0';
+    const bool show_status = pairing.message[0] != '\0';
+    const esp_gsp_err_t code_err = show_code ? esp_gsp_set_text(
+        ui, GSP_BIND_XIAOZHI_PAIRING_CODE, pairing.code) : ESP_GSP_OK;
+    const esp_gsp_err_t status_err = show_status ? esp_gsp_set_text(
+        ui, GSP_BIND_XIAOZHI_PAIRING_STATUS, pairing.message) : ESP_GSP_OK;
+    const esp_gsp_err_t code_visible_err = esp_gsp_set_visible(
+        ui, GSP_BIND_XIAOZHI_PAIRING_CODE_VISIBLE, show_code && code_err == ESP_GSP_OK);
+    const esp_gsp_err_t status_visible_err = esp_gsp_set_visible(
+        ui, GSP_BIND_XIAOZHI_PAIRING_STATUS_VISIBLE, show_status && status_err == ESP_GSP_OK);
+    if (code_err == ESP_GSP_OK && status_err == ESP_GSP_OK &&
+            code_visible_err == ESP_GSP_OK && status_visible_err == ESP_GSP_OK) {
+        s_published_pairing = pairing;
+    } else {
+        s_published_pairing.message = NULL;
+    }
+}
+
 static void render(esp_gsp_handle_t ui, void *ctx)
 {
     xiaozhi_chrome_t chrome;
@@ -287,6 +333,23 @@ static void render(esp_gsp_handle_t ui, void *ctx)
     memcpy(emotion, s_emotion, sizeof(emotion));
     portEXIT_CRITICAL(&s_mux);
 
+    if (chrome.pairing_required) {
+        publish_pairing(ui);
+    }
+    if (!s_visibility_applied || chrome.pairing_required != s_published_pairing_visible) {
+        const uint16_t hide = chrome.pairing_required ? GSP_BIND_XIAOZHI_CHAT_VISIBLE
+                                                     : GSP_BIND_XIAOZHI_PAIRING_VISIBLE;
+        const uint16_t show = chrome.pairing_required ? GSP_BIND_XIAOZHI_PAIRING_VISIBLE
+                                                     : GSP_BIND_XIAOZHI_CHAT_VISIBLE;
+        s_visibility_applied = esp_gsp_set_visible(ui, hide, false) == ESP_GSP_OK &&
+            esp_gsp_set_visible(ui, show, true) == ESP_GSP_OK;
+        if (s_visibility_applied) {
+            s_published_pairing_visible = chrome.pairing_required;
+        }
+    }
+    if (chrome.pairing_required) {
+        return;
+    }
     const char *status = chrome.notice[0] != '\0' ? chrome.notice :
                          (chrome.status[0] != '\0' ? chrome.status : "Standby");
     esp_gsp_set_text(ui, GSP_BIND_XIAOZHI_STATUS, status);
@@ -303,8 +366,7 @@ static void stopping(esp_gsp_handle_t ui)
 
 static void started(esp_gsp_handle_t ui)
 {
-    /* prepare_app_ui runs this before the first frame. START runs it again
-     * and must not bind a second list or repaint the face. */
+    /* Bind the message list only once per scene handle. */
     if (s_prepared_ui == ui) {
         return;
     }
@@ -321,6 +383,8 @@ static void started(esp_gsp_handle_t ui)
         ESP_LOGW(TAG, "chat list was not bound");
     }
     s_published_emotion[0] = '\0';
+    s_published_pairing.message = NULL;
+    s_visibility_applied = false;
     render(ui, NULL);
     (void)esp_gsp_timer_create(ui, 250, render, NULL);
 }
@@ -328,10 +392,14 @@ static void started(esp_gsp_handle_t ui)
 static void on_event(esp_gsp_handle_t ui, const mosaic_event_t *event)
 {
     (void)ui;
-    if (event == NULL || event->type != MOSAIC_EVENT_UI_CALL) {
+    if (event == NULL) {
         return;
     }
-    if (event->data.call.action_id == GSP_ACT_ID_XIAOZHI_TALK &&
+    if (event->type == MOSAIC_EVENT_START &&
+            event->data.start_arg == MOSAIC_XIAOZHI_START_CHAT) {
+        mosaic_xiaozhi_request_chat();
+    } else if (event->type == MOSAIC_EVENT_UI_CALL &&
+            event->data.call.action_id == GSP_ACT_ID_XIAOZHI_TALK &&
             xiaozhi_voice_toggle_chat != NULL) {
         xiaozhi_voice_toggle_chat();
     }

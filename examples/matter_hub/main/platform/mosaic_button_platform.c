@@ -82,6 +82,13 @@ static void ai_button_long_press_cb(void *button_handle, void *user_data)
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "queue AI Create failed: %s", esp_err_to_name(err));
     }
+#elif CONFIG_APP_MATTER_HUB_XIAOZHI
+    if (s_back_button_ready) {
+        const esp_err_t err = mosaico_ui_open_xiaozhi_chat();
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "queue XiaoZhi chat failed: %s", esp_err_to_name(err));
+        }
+    }
 #endif
 }
 
@@ -124,8 +131,15 @@ esp_err_t mosaic_button_platform_init(void)
 #if CONFIG_ESP_BOARD_DEV_BUTTON_SUPPORT
     ESP_RETURN_ON_ERROR(register_action_button(), TAG,
                         "register action button");
+#if CONFIG_APP_MATTER_HUB_CLAW
     ESP_LOGI(TAG, "button ready: Back=single-click AI Create=hold %u ms",
              MOSAIC_AI_BUTTON_LONG_PRESS_MS);
+#elif CONFIG_APP_MATTER_HUB_XIAOZHI
+    ESP_LOGI(TAG, "button ready: Back=single-click XiaoZhi=hold %u ms",
+             MOSAIC_AI_BUTTON_LONG_PRESS_MS);
+#else
+    ESP_LOGI(TAG, "button ready: Back=single-click");
+#endif
     return ESP_OK;
 #else
     ESP_LOGW(TAG, "board button support is disabled");

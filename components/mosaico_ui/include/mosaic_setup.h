@@ -92,6 +92,31 @@ esp_err_t mosaic_setup_get_wechat_service(
     mosaic_setup_wechat_status_t *ret_status,
     uint32_t *ret_revision);
 
+#define MOSAIC_SETUP_XIAOZHI_CODE_DIGITS 6U
+
+typedef struct {
+    bool wifi_connected;
+    bool paired;
+    bool unavailable;
+    char code[MOSAIC_SETUP_XIAOZHI_CODE_DIGITS + 1U];
+} mosaic_setup_xiaozhi_status_t;
+
+typedef esp_err_t (*mosaic_setup_xiaozhi_status_cb_t)(
+    mosaic_setup_xiaozhi_status_t *status);
+
+/** Register a nonblocking snapshot provider before starting the UI. */
+esp_err_t mosaic_setup_configure_xiaozhi(
+    mosaic_setup_xiaozhi_status_cb_t get_status);
+
+typedef struct {
+    bool paired;
+    char code[MOSAIC_SETUP_XIAOZHI_CODE_DIGITS + 1U];
+    const char *message;
+} mosaic_setup_xiaozhi_pairing_t;
+
+/** Read the shared pairing code or its replacement status message. */
+mosaic_setup_xiaozhi_pairing_t mosaic_setup_get_xiaozhi_pairing(void);
+
 #ifdef __cplusplus
 }
 #endif

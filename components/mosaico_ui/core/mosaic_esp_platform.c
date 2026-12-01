@@ -580,7 +580,7 @@ static esp_err_t platform_replace_app(void* ctx,
             descriptor == mosaic_app_root() || platform->hub_session == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    *ret_app = NULL;
+    *ret_app = current;
     const mosaic_app_package_t* package =
         mosaic_app_package_for_descriptor(descriptor);
     const void* bundle = NULL;
@@ -612,6 +612,7 @@ static esp_err_t platform_replace_app(void* ctx,
     mosaic_logic_delete(old_app->logic);
     platform->active = NULL;
     platform->app_ui = NULL;
+    *ret_app = NULL;
     const esp_gsp_config_t app_config =
         app_config_for(platform, bundle, bundle_size, descriptor);
     esp_err_t err = esp_gsp_esp_lcd_replace_on_session_prepared(
@@ -619,7 +620,7 @@ static esp_err_t platform_replace_app(void* ctx,
         next_app, &next_app->ui);
     free(old_app);
     if (err != ESP_OK) {
-        platform->hub_ui = NULL;
+        // A failed replacement resumes the existing Hub and consumes its session.
         platform->hub_session = NULL;
         free(next_app);
         return err;

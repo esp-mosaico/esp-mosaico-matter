@@ -41,6 +41,9 @@ void xiaozhi_voice_register_console(void);
 /** Toggle XiaoZhi listening state. */
 void xiaozhi_voice_toggle_chat(void);
 
+/** Request listening without ending an active conversation. */
+void xiaozhi_voice_request_chat(void);
+
 /**
  * Playback queue timing for the mic-mute tail after TTS.
  *

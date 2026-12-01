@@ -105,7 +105,7 @@ credentials in esp-claw settings, then ask the agent, for example:
 
 With `matter_hub_xiaozhi`, open **XiaoZhi** from the on-device launcher, then say
 "Hi ESP" or use **Talk** icon. If the screen shows an activation code, enter it in
-the [XiaoZhi console](https://xiaozhi.me/console/agents) and wait until the hub
+the [XiaoZhi console](https://xiaozhi.me/console) and wait until the hub
 leaves the activation screen before waking it. XiaoZhi can then list
 commissioned devices and invoke their actions, for example:
 

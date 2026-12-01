@@ -207,11 +207,17 @@ static esp_err_t open_app(
 static esp_err_t replace_app(mosaic_runtime_handle_t runtime,
     const mosaic_app_descriptor_t* descriptor, uint32_t start_arg)
 {
-    mosaic_platform_app_handle_t platform_app = NULL;
+    mosaic_platform_app_handle_t platform_app = runtime->platform_app;
     esp_err_t err = runtime->config.platform->replace_app(
         runtime->config.platform_ctx, runtime->platform_app, descriptor,
         on_platform_ui_event, runtime, &platform_app);
     if (err != ESP_OK || platform_app == NULL) {
+        runtime->platform_app = platform_app;
+        if (platform_app == NULL) {
+            runtime->active = NULL;
+            runtime->stop_dispatched = false;
+            clear_timers(runtime);
+        }
         return err != ESP_OK ? err : ESP_ERR_INVALID_STATE;
     }
     runtime->platform_app = platform_app;
@@ -387,6 +393,7 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us)
             };
             err = dispatch(runtime, &stop_event);
             if (err == ESP_OK) {
+                runtime->stop_dispatched = true;
                 target_open_attempted = true;
                 err = replace_app(runtime, target, start_arg);
             }
@@ -407,8 +414,12 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us)
             runtime->pending_push_history = false;
             runtime->pending_pop_history = false;
             set_pending_app(runtime, NULL, 0);
+            if (runtime->platform_app != NULL && close_app(runtime) != ESP_OK) {
+                return err;
+            }
             esp_err_t fallback_err = open_app(runtime, previous, 0);
-            if (fallback_err != ESP_OK && previous != mosaic_app_root()) {
+            if (fallback_err != ESP_OK && runtime->platform_app == NULL &&
+                    previous != mosaic_app_root()) {
                 (void)open_app(runtime, mosaic_app_root(), 0);
             }
             return err;

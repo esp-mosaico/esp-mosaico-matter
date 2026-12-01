@@ -32,6 +32,8 @@ esp_err_t mosaico_ui_start(void);
 esp_err_t mosaico_ui_back(void);
 /** Queue AI Create as the active App; safe to call from a board-button callback. */
 esp_err_t mosaico_ui_open_ai_create(void);
+/** Wake the screen, open XiaoZhi and request listening after first-time setup. */
+esp_err_t mosaico_ui_open_xiaozhi_chat(void);
 
 /** Set Hub inactivity timeout used to lock and turn the panel off (0 = never). */
 void mosaico_ui_set_screen_timeout(uint32_t timeout_ms);

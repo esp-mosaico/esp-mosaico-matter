@@ -76,7 +76,10 @@ typedef struct {
     esp_err_t (*open_app)(void* ctx, const mosaic_app_descriptor_t* app,
         mosaic_platform_ui_event_cb_t event_cb, void* event_ctx,
         mosaic_platform_app_handle_t* ret_app);
-    /** Replace one non-root App with another without exposing the root UI. */
+    /** Replace one non-root App with another without exposing the root UI.
+     * On error, return current through ret_app if it is still open, or NULL
+     * if the platform has already closed it.
+     */
     esp_err_t (*replace_app)(void* ctx, mosaic_platform_app_handle_t current,
         const mosaic_app_descriptor_t* next,
         mosaic_platform_ui_event_cb_t event_cb, void* event_ctx,

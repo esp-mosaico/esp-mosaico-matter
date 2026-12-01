@@ -38,9 +38,8 @@ endfunction()
 function(mosaic_collect_app_modules root binary_dir)
     mosaic_get_product_app_manifests("${root}" app_manifests)
     set(MOSAIC_HUB_QUICK_SETTINGS 0)
-    if("${root}/apps/matter/app.cmake" IN_LIST app_manifests AND
-            ("${root}/apps/ai_create/app.cmake" IN_LIST app_manifests OR
-             "${root}/apps/xiaozhi/app.cmake" IN_LIST app_manifests))
+    # The Control Center shortcut opens the Matter controller's scanner.
+    if("${root}/apps/matter/app.cmake" IN_LIST app_manifests)
         set(MOSAIC_HUB_QUICK_SETTINGS 1)
     endif()
     list(SORT app_manifests)

@@ -26,6 +26,7 @@ from scene_common import (  # noqa: E402
     top_notice,
     write_scene,
 )
+from xiaozhi_pairing_scene import append_pairing_content, append_pairing_title  # noqa: E402
 
 FONT = "../../settings/scene/settings_font.ttf"
 BG = "#000000"
@@ -61,6 +62,7 @@ PAGE_WECHAT = 2
 PAGE_LLM = 3
 PAGE_DONE = 4
 PAGE_INTEGRATIONS = 5
+PAGE_XIAOZHI = 6
 PAGE_COUNT = 6
 
 FONT_POLICIES = {
@@ -557,8 +559,27 @@ def build_done(objs, parent):
                       color=MUTED, align="center", callback="setup_view_status"))
 
 
+def build_xiaozhi(objs, parent):
+    topbar(objs, parent, back="setup_xiaozhi_back")
+    append_pairing_title(objs, parent, "Pair XiaoZhi")
+
+    pairing = len(objs)
+    objs.append(layer(parent, 0, 0, CONTENT_W, CONTENT_H,
+                      bind="setup_xiaozhi_pairing_visible"))
+    topbar(objs, pairing, skip="setup_center_close")
+    append_pairing_content(objs, pairing, "setup_xiaozhi")
+
+    ready = len(objs)
+    objs.append(layer(parent, 0, 0, CONTENT_W, CONTENT_H, hidden=True,
+                      bind="setup_xiaozhi_continue_visible"))
+    objs.append(label(ready, 24, 276, 432, 42, "XiaoZhi paired",
+                      size=24, color=MUTED, align="center"))
+    primary_button(objs, ready, 362, "Continue", "setup_center_close")
+
+
 def main():
     _validate_static_assets()
+    xiaozhi = os.environ.get("MOSAIC_HUB_AGENT", "").strip() == "xiaozhi"
     images = [
         (WLAN_LOCK, 40, 40), (WLAN_WIFI, 40, 40),
         (WLAN_CLOSE, 48, 48), (WLAN_CHECK, 48, 48),
@@ -575,7 +596,7 @@ def main():
     objs.append({
         "type": "stackview", "parent": content,
         "x": 0, "y": 0, "w": CONTENT_W, "h": CONTENT_H,
-        "name": "setup_stack", "page_count": PAGE_COUNT,
+        "name": "setup_stack", "page_count": PAGE_COUNT + int(xiaozhi),
         "initial_page": PAGE_OVERVIEW, "capacity": 8,
         "axis": "horizontal", "transition_ms": 300,
         "transition_easing": "ease_out",
@@ -586,6 +607,8 @@ def main():
     build_llm(objs, page(objs, stack, PAGE_LLM))
     build_done(objs, page(objs, stack, PAGE_DONE))
     build_integrations(objs, page(objs, stack, PAGE_INTEGRATIONS))
+    if xiaozhi:
+        build_xiaozhi(objs, page(objs, stack, PAGE_XIAOZHI))
     top_notice(objs, content, name="setup_top_notice",
                title="Connection failed", message="Incorrect password")
     write_scene(scene_out_path(HERE, "setup_center_480.json"),
