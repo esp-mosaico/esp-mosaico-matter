@@ -19,8 +19,10 @@ import {
 import { TabShell } from '../components/layout/TabShell';
 import { Button } from '../components/ui/Button';
 import { SelectInput, TextInput } from '../components/ui/FormField';
+import { Modal } from '../components/ui/Modal';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Section } from '../components/ui/Section';
+import { t } from '../i18n';
 import { pushToast } from '../state/toast';
 import {
   brightnessArguments,
@@ -57,12 +59,16 @@ export const MatterPage = () => {
   const [colorTemperature, setColorTemperature] = createSignal(4000);
   const [selectedRoomKey, setSelectedRoomKey] = createSignal(MATTER_ALL_ROOMS);
   const [deviceBusy, setDeviceBusy] = createSignal(false);
+  const [removalTarget, setRemovalTarget] = createSignal<MatterDevice>();
+  const [removalError, setRemovalError] = createSignal<string>();
+  const [removalWaiting, setRemovalWaiting] = createSignal(false);
   const [runModeDraft, setRunModeDraft] = createSignal<number>();
   const [cleanModeDraft, setCleanModeDraft] = createSignal<number>();
   const optimistic = new Set<string>();
   let pollTimer: number | undefined;
   let refreshTimer: number | undefined;
   let unsubscribeMatterEvents: (() => void) | undefined;
+  let removalPoll: AbortController | undefined;
 
   const roomFilters = createMemo(() => matterRoomFilters(devices()));
   const selectedRoomFilter = createMemo(() =>
@@ -107,17 +113,21 @@ export const MatterPage = () => {
     }
   };
 
-  const waitForOperation = async (requestId: number) => {
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      const operation = await fetchMatterOperation(requestId);
+  const waitForOperation = async (requestId: number, removalSignal?: AbortSignal) => {
+    for (let attempt = 0; !removalSignal?.aborted; attempt += 1) {
+      const slow = attempt >= 60;
+      if (slow) {
+        if (!removalSignal) throw new Error('Matter operation timed out');
+        setRemovalWaiting(true);
+      }
+      const operation = await fetchMatterOperation(requestId, removalSignal);
       if (!operation.active) {
         const error = matterOperationError(operation);
         if (error) throw new Error(error);
         return;
       }
-      await new Promise((resolve) => window.setTimeout(resolve, 250));
+      await new Promise((resolve) => window.setTimeout(resolve, slow ? 1000 : 250));
     }
-    throw new Error('Matter operation timed out');
   };
 
   const refreshDevices = async () => {
@@ -216,6 +226,7 @@ export const MatterPage = () => {
     if (pollTimer !== undefined) window.clearInterval(pollTimer);
     if (refreshTimer !== undefined) window.clearTimeout(refreshTimer);
     unsubscribeMatterEvents?.();
+    removalPoll?.abort();
   });
   createEffect(() => {
     setSelectedRoomKey((current) => reconcileMatterRoomFilter(current, roomFilters()));
@@ -267,23 +278,30 @@ export const MatterPage = () => {
     }
   };
 
-  const removeDevice = async () => {
-    const device = selected();
+  const closeRemoval = () => {
+    if (!deviceBusy()) setRemovalTarget(undefined);
+  };
+
+  const removeDevice = async (force: boolean) => {
+    const device = removalTarget();
     if (!device || deviceBusy()) return;
-    if (!window.confirm('Remove this device? Other devices on the same Matter node may also be removed.')) {
-      return;
-    }
+    const poll = new AbortController();
+    removalPoll = poll;
     setDeviceBusy(true);
+    setRemovalError(undefined);
+    setRemovalWaiting(false);
     try {
-      const operation = await removeMatterDevice(device.device_id);
+      const operation = await removeMatterDevice(device.device_id, force, poll.signal);
       if (!operation.request_id) throw new Error('Removal did not return a request identifier');
-      await waitForOperation(operation.request_id);
-      setSelected(undefined);
+      await waitForOperation(operation.request_id, poll.signal);
+      if (poll.signal.aborted) return;
+      setRemovalTarget(undefined);
       await refreshDevices();
-      pushToast('Device removed', 'success');
+      if (!poll.signal.aborted) pushToast('Device removed', 'success');
     } catch (error) {
-      reportError(error);
+      if (!poll.signal.aborted) setRemovalError((error as Error).message);
     } finally {
+      removalPoll = undefined;
       setDeviceBusy(false);
     }
   };
@@ -494,7 +512,10 @@ export const MatterPage = () => {
                   </div>
                   <div class="flex flex-wrap gap-2">
                     <Button variant="primary" onClick={() => void saveIdentity()} disabled={deviceBusy() || !name().trim()}>Save</Button>
-                    <Button variant="danger-ghost" onClick={() => void removeDevice()} disabled={deviceBusy()}>Remove</Button>
+                    <Button variant="danger-ghost" disabled={deviceBusy()} onClick={() => {
+                      setRemovalError(undefined);
+                      setRemovalTarget(device());
+                    }}>{t('matterRemove')}</Button>
                   </div>
 
                   <Show when={power() || brightnessAction() || colorAction() || temperatureAction()}>
@@ -777,6 +798,35 @@ export const MatterPage = () => {
           }}
         </Show>
       </TabShell>
+      <Modal
+        open={!!removalTarget()}
+        onClose={closeRemoval}
+        title={t('matterRemove')}
+        subtitle={removalTarget()?.name}
+        widthClass="w-full max-w-md"
+        actions={
+          <>
+            <Button variant="primary" disabled={deviceBusy()} onClick={() => void removeDevice(false)}>
+              {t('matterRemoveUnpair')}
+            </Button>
+            <Button variant="danger-ghost" disabled={deviceBusy()} onClick={() => void removeDevice(true)}>
+              {t('matterRemoveOnly')}
+            </Button>
+            <Button disabled={deviceBusy()} onClick={closeRemoval}>{t('matterCancel')}</Button>
+          </>
+        }
+      >
+        <div class="space-y-2 px-5 pb-4 text-sm text-[var(--color-text-secondary)]">
+          <p>{t('matterRemoveConfirm')}</p>
+          <p>{t('matterRemoveOnlyHint')}</p>
+          <Show when={deviceBusy()}>
+            <p role="status">{t(removalWaiting() ? 'matterRemoveWaiting' : 'matterRemovePending')}</p>
+          </Show>
+          <Show when={removalError()}>
+            {(error) => <p role="alert" class="text-[var(--color-danger)]">{error()}</p>}
+          </Show>
+        </div>
+      </Modal>
     </div>
   );
 };

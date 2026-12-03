@@ -92,7 +92,7 @@ These APIs are available with `HTTP_SERVER_MATTER_BACKEND=controller`.
 | `GET /api/matter/devices/{device_id}` | No body | Summary fields plus endpoint/cluster capabilities and cached state |
 | `POST /api/matter/devices/{device_id}/identity` | `{"name":"Desk light","room":"Office"}` | `{"ok":true}` |
 | `POST /api/matter/devices/{device_id}/actions` | `endpoint`, `cluster`, `action`, `arguments` (see below) | `{"ok":true,"request_id":12}` |
-| `DELETE /api/matter/devices/{device_id}` | No body | `{"ok":true,"request_id":12}` |
+| `DELETE /api/matter/devices/{device_id}` | Optional query parameter `force` (`true` or `false`, defaults to `false`), no body | `{"ok":true,"request_id":12}` |
 | `GET /api/matter/operations/{request_id}` | No body | `active`, `request_id`, `result` for an action or removal |
 | `POST /api/matter/commission` | `{"setup_code":"MT:..."}` with a full QR payload or manual setup code | `{"request_id":13}` |
 | `GET /api/matter/commission` | No body | `active`, `request_id`, `result` for the latest commissioning attempt |
@@ -105,6 +105,12 @@ Use `GET /api/matter/devices` to list managed devices, then
 `GET /api/matter/devices/{device_id}` for their state and supported actions.
 Use the returned device IDs, endpoints and action arguments. See the
 [JSON schema](../local_fabric/data_model/SCHEMA.md) for field details.
+
+By default, removal unpairs the Matter node before removing it and all of
+its devices from the Hub. Use `?force=true` to remove the node and its devices
+from the Hub even when the node is offline. The remote node may retain its
+pairing with the Hub. Poll `GET /api/matter/operations/{request_id}` for the
+result.
 
 For example, if device 7 supports `on_off.set` on endpoint 2, send
 `POST /api/matter/devices/7/actions` with:

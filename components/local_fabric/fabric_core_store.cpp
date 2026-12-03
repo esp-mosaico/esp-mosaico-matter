@@ -100,26 +100,37 @@ esp_err_t fabric_core_store_load(fabric_core_handle_t core)
     return error;
 }
 
+static esp_err_t store_node_ids(fabric_core_handle_t core, size_t skip_index)
+{
+    const size_t count = core->node_count - (skip_index < core->node_count);
+    if (count == 0) {
+        const esp_err_t error = nvs_erase_key(core->nvs, FABRIC_CORE_NODE_IDS_KEY);
+        return error == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : error;
+    }
+    uint64_t *ids = static_cast<uint64_t *>(calloc(count, sizeof(uint64_t)));
+    ESP_RETURN_ON_FALSE(ids, ESP_ERR_NO_MEM, kTag, "allocate node list");
+    size_t destination = 0;
+    for (size_t i = 0; i < core->node_count; ++i) {
+        if (i != skip_index) {
+            ids[destination++] = core->nodes[i].node_id;
+        }
+    }
+    const esp_err_t error = nvs_set_blob(core->nvs, FABRIC_CORE_NODE_IDS_KEY, ids,
+                                        count * sizeof(uint64_t));
+    free(ids);
+    return error;
+}
+
 esp_err_t fabric_core_store_nodes(fabric_core_handle_t core)
 {
-    uint64_t *ids = static_cast<uint64_t *>(calloc(core->node_count, sizeof(uint64_t)));
-    ESP_RETURN_ON_FALSE(ids || core->node_count == 0, ESP_ERR_NO_MEM, kTag,
-                        "allocate node list");
-    for (size_t i = 0; i < core->node_count; ++i) {
-        ids[i] = core->nodes[i].node_id;
-    }
-    esp_err_t error = core->node_count
-        ? nvs_set_blob(core->nvs, FABRIC_CORE_NODE_IDS_KEY, ids,
-                       core->node_count * sizeof(uint64_t))
-        : nvs_erase_key(core->nvs, FABRIC_CORE_NODE_IDS_KEY);
-    free(ids);
-    if (error == ESP_ERR_NVS_NOT_FOUND && core->node_count == 0) {
-        error = ESP_OK;
-    }
-    if (error == ESP_OK) {
-        error = fabric_core_store_identity(core);
-    }
-    return error;
+    const esp_err_t error = store_node_ids(core, core->node_count);
+    return error == ESP_OK ? fabric_core_store_identity(core) : error;
+}
+
+esp_err_t fabric_core_store_node_removal(fabric_core_handle_t core, size_t index)
+{
+    const esp_err_t error = store_node_ids(core, index);
+    return error == ESP_OK ? nvs_commit(core->nvs) : error;
 }
 
 esp_err_t fabric_core_store_erase(fabric_core_handle_t core)

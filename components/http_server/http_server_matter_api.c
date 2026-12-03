@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 #include "http_server_matter.h"
+#include "http_server_helpers.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -706,13 +707,28 @@ static esp_err_t device_delete_handler(httpd_req_t *req)
     if (error != ESP_OK || (*tail && *tail != '?')) {
         return send_error(req, ESP_ERR_INVALID_ARG);
     }
+    char force_value[sizeof("false")] = {0};
+    error = http_server_query_get(req, "force", force_value, sizeof(force_value));
+    bool force = false;
+    if (error == ESP_OK) {
+        if (strcmp(force_value, "true") == 0) {
+            force = true;
+        } else if (strcmp(force_value, "false") != 0) {
+            return send_error(req, ESP_ERR_INVALID_ARG);
+        }
+    } else if (error != ESP_ERR_NOT_FOUND) {
+        return send_error(req, error == ESP_ERR_NO_MEM ? error : ESP_ERR_INVALID_ARG);
+    }
     matter_operation_t *operation = operation_reserve();
     if (!operation) {
         return send_error(req, ESP_ERR_NO_MEM);
     }
     fabric_core_request_id_t request_id = 0;
-    error = fabric_manager_remove_device(manager, device_id, false, &request_id,
-                                  operation_complete, operation);
+    error = force
+        ? fabric_manager_forget_device(manager, device_id, &request_id,
+                                       operation_complete, operation)
+        : fabric_manager_remove_device(manager, device_id, false, &request_id,
+                                       operation_complete, operation);
     operation_submit(operation, request_id, error);
     if (error != ESP_OK) {
         return send_error(req, error);

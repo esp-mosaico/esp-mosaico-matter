@@ -425,10 +425,25 @@ esp_err_t fabric_core_remove_node(
 {
     ESP_RETURN_ON_FALSE(node_id, ESP_ERR_INVALID_ARG, kTag,
                         "node id is required");
+    const auto mode = force ? fabric_core_remove_mode::unpair_or_forget
+                            : fabric_core_remove_mode::unpair;
     FABRIC_CORE_DISPATCH_REQUEST(
         core, out_request_id, completion_cb,
-        fabric_core_chip_remove_node(core, node_id, force, request_id,
+        fabric_core_chip_remove_node(core, node_id, mode, request_id,
                                  completion_cb, user_ctx));
+}
+
+esp_err_t fabric_core_forget_node(
+    fabric_core_handle_t core, uint64_t node_id,
+    fabric_core_request_id_t *out_request_id,
+    fabric_core_request_completion_cb_t completion_cb, void *user_ctx)
+{
+    ESP_RETURN_ON_FALSE(node_id, ESP_ERR_INVALID_ARG, kTag,
+                        "node id is required");
+    FABRIC_CORE_DISPATCH_REQUEST(
+        core, out_request_id, completion_cb,
+        fabric_core_chip_remove_node(core, node_id, fabric_core_remove_mode::forget,
+                                     request_id, completion_cb, user_ctx));
 }
 
 esp_err_t fabric_core_factory_reset(fabric_core_handle_t core)

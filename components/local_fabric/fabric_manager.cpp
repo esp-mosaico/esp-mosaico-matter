@@ -145,41 +145,43 @@ const data_model::cluster_adapter *find_action_cluster(
     return nullptr;
 }
 
-void on_node_set_changed(fabric_core_handle_t, void *user_ctx)
+esp_err_t reconcile_nodes(fabric_manager_handle_t manager, bool *changed)
 {
-    auto manager = static_cast<fabric_manager_handle_t>(user_ctx);
+    *changed = false;
     uint64_t *node_ids = nullptr;
     size_t node_count = 0;
     esp_err_t error = fabric_core_get_node_ids(manager->core, nullptr, 0, &node_count);
     if (error != ESP_OK && error != ESP_ERR_INVALID_SIZE)
-        return;
+        return error;
     if (node_count != 0) {
         node_ids =
             static_cast<uint64_t *>(calloc(node_count, sizeof(uint64_t)));
         if (!node_ids)
-            return;
+            return ESP_ERR_NO_MEM;
         error =
             fabric_core_get_node_ids(manager->core, node_ids, node_count, &node_count);
         if (error != ESP_OK) {
             free(node_ids);
-            return;
+            return error;
         }
     }
 
     data_model::device_set filtered = {};
-    bool changed = false;
     {
         data_model::lock_guard lock(manager->state_mutex);
         error =
             data_model::model::retain_nodes(manager, node_ids, node_count, &filtered);
-        changed =
+        *changed =
             error == ESP_OK && filtered.device_count != manager->set.device_count;
-        if (changed) {
-            error =
-                data_model::store::save(manager, filtered.devices, filtered.device_count,
-                                  manager->next_device_id);
-        }
-        if (error == ESP_OK && changed) {
+        if (*changed) {
+            const esp_err_t store_error = data_model::store::save(
+                manager, filtered.devices, filtered.device_count, manager->next_device_id);
+            if (store_error != ESP_OK) {
+                ESP_LOGE(kTag, "failed to save filtered device cache: %s",
+                         esp_err_to_name(store_error));
+            }
+            /* Core already persisted the node list. Use it even when the
+             * derived cache must be reconciled again on the next boot. */
             data_model::device_set previous = manager->set;
             manager->set = filtered;
             filtered = {};
@@ -188,6 +190,14 @@ void on_node_set_changed(fabric_core_handle_t, void *user_ctx)
     }
     data_model::model::free(&filtered);
     free(node_ids);
+    return error;
+}
+
+void on_node_set_changed(fabric_core_handle_t, void *user_ctx)
+{
+    auto manager = static_cast<fabric_manager_handle_t>(user_ctx);
+    bool changed = false;
+    const esp_err_t error = reconcile_nodes(manager, &changed);
     if (error != ESP_OK) {
         ESP_LOGE(kTag, "failed to reconcile nodes: %s", esp_err_to_name(error));
     } else if (changed) {
@@ -294,6 +304,10 @@ esp_err_t fabric_manager_create(fabric_core_handle_t core, fabric_manager_handle
         nvs_commit(manager->nvs);
         manager->next_device_id = 1;
         error = ESP_OK;
+    }
+    if (error == ESP_OK) {
+        bool changed = false;
+        error = reconcile_nodes(manager, &changed);
     }
     if (error != ESP_OK) {
         fabric_manager_delete(manager);
@@ -522,6 +536,14 @@ esp_err_t fabric_manager_invoke_action(
     return error;
 }
 
+static uint64_t device_node_id(fabric_manager_handle_t manager,
+                              fabric_manager_device_id_t device_id)
+{
+    data_model::lock_guard lock(manager->state_mutex);
+    const auto *device = find_device(manager->set, device_id);
+    return device ? device->node_id : 0;
+}
+
 esp_err_t fabric_manager_remove_device(fabric_manager_handle_t manager,
                                 fabric_manager_device_id_t device_id, bool force,
                                 fabric_core_request_id_t *out_request_id,
@@ -531,15 +553,25 @@ esp_err_t fabric_manager_remove_device(fabric_manager_handle_t manager,
     ESP_RETURN_ON_FALSE(manager && device_id != 0 && out_request_id &&
                             completion_cb,
                         ESP_ERR_INVALID_ARG, kTag, "invalid removal");
-    uint64_t node_id = 0;
-    {
-        data_model::lock_guard lock(manager->state_mutex);
-        const auto *device = find_device(manager->set, device_id);
-        if (device)
-            node_id = device->node_id;
-    }
+    const uint64_t node_id = device_node_id(manager, device_id);
     if (!node_id)
         return ESP_ERR_NOT_FOUND;
     return fabric_core_remove_node(manager->core, node_id, force, out_request_id,
                                completion_cb, user_ctx);
+}
+
+esp_err_t fabric_manager_forget_device(fabric_manager_handle_t manager,
+                                      fabric_manager_device_id_t device_id,
+                                      fabric_core_request_id_t *out_request_id,
+                                      fabric_core_request_completion_cb_t completion_cb,
+                                      void *user_ctx)
+{
+    ESP_RETURN_ON_FALSE(manager && device_id != 0 && out_request_id &&
+                            completion_cb,
+                        ESP_ERR_INVALID_ARG, kTag, "invalid removal");
+    const uint64_t node_id = device_node_id(manager, device_id);
+    if (!node_id)
+        return ESP_ERR_NOT_FOUND;
+    return fabric_core_forget_node(manager->core, node_id, out_request_id,
+                                   completion_cb, user_ctx);
 }

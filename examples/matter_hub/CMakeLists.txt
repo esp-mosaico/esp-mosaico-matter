@@ -85,6 +85,26 @@ edge_agent_patch_file_replace(
     "esp_matter_controller_client_ext_ram_bss"
 )
 
+# RemoveFabric can return a valid NOCResponse containing a rejection.
+edge_agent_patch_file_replace(
+    "${CMAKE_SOURCE_DIR}/managed_components/espressif__esp_matter/connectedhomeip/connectedhomeip/src/controller/CurrentFabricRemover.cpp"
+    [=[    FinishRemoveCurrentFabric(context, CHIP_NO_ERROR);
+}
+
+void CurrentFabricRemover::OnCommandFailure]=]
+    [=[    if (data.statusCode != OperationalCredentials::NodeOperationalCertStatusEnum::kOk)
+    {
+        ChipLogError(Controller, "RemoveFabric rejected: %u", static_cast<unsigned>(data.statusCode));
+        FinishRemoveCurrentFabric(context, CHIP_ERROR_INTERNAL);
+        return;
+    }
+    FinishRemoveCurrentFabric(context, CHIP_NO_ERROR);
+}
+
+void CurrentFabricRemover::OnCommandFailure]=]
+    "esp_matter_remove_fabric_response_status"
+)
+
 # A pending BTP acknowledgement timer can run after NimBLE reports a GAP
 # disconnect and deletes its peer record. ESP-Matter's controller write path
 # otherwise passes that NULL peer to peer_chr_find_uuid() and crashes.
