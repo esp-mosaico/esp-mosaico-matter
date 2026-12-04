@@ -689,6 +689,8 @@ esp_err_t mosaic_settings_platform_init(
     ESP_RETURN_ON_ERROR(update_check_service_subscribe(
                             update_check_event_cb, NULL),
                         TAG, "subscribe to update checker");
+    /* Seed the battery cache before the UI starts and the sampler publishes. */
+    mosaic_settings_notify_battery(&(mosaic_settings_battery_t){0});
     /* Seed Wi-Fi cache so Hub status bar has a value before the first event. */
     mosaic_settings_network_t wifi = {0};
     if (get_wifi_status(config->settings, &wifi) == ESP_OK) {
