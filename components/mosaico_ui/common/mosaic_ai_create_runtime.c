@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "esp_attr.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -458,11 +459,21 @@ esp_err_t mosaic_ai_create_runtime_init(void)
         s_session_queue = xQueueCreate(
             AI_CREATE_SESSION_QUEUE_DEPTH,
             sizeof(ai_create_session_command_t));
-        if (!s_session_queue ||
-            xTaskCreate(session_worker, "ai_sessions",
+        BaseType_t session_task_ok = pdFAIL;
+        if (s_session_queue) {
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+            session_task_ok = xTaskCreateWithCaps(session_worker, "ai_sessions",
                         AI_CREATE_SESSION_TASK_STACK, NULL,
                         AI_CREATE_SESSION_TASK_PRIORITY,
-                        &s_session_worker) != pdPASS) {
+                        &s_session_worker, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+            session_task_ok = xTaskCreate(session_worker, "ai_sessions",
+                        AI_CREATE_SESSION_TASK_STACK, NULL,
+                        AI_CREATE_SESSION_TASK_PRIORITY,
+                        &s_session_worker);
+#endif
+        }
+        if (!s_session_queue || session_task_ok != pdPASS) {
             if (s_session_queue) {
                 vQueueDelete(s_session_queue);
                 s_session_queue = NULL;

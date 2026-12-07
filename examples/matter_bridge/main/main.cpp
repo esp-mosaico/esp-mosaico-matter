@@ -13,12 +13,12 @@
 #include "esp_check.h"
 #include "esp_littlefs.h"
 #include "esp_log.h"
-#include "esp_heap_caps.h"
-#include "freertos/idf_additions.h"
 #include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "esp_event.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "esp_matter.h"
 #include <app/server/Server.h>
 #include <platform/ESP32/NetworkCommissioningDriver.h>
@@ -34,9 +34,17 @@
 #include "nvs_flash.h"
 #include "esp_app_desc.h"
 #include "trial_auth.h"
+#if CONFIG_ESP_IRIS_ENABLE
+#include "esp_iris.h"
+#include "freertos/semphr.h"
+extern "C" {
+#include "iris_ota_support.h"
+}
+#endif
 #if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
 #include "app_asr.h"
 #include "bridge_battery.h"
+#include "bridge_environment.h"
 #include "cap_im_ai_create.h"
 #include "claw_event_router.h"
 #include "mosaico_hotplug_bridge.h"
@@ -192,10 +200,9 @@ static esp_err_t save_claw(const app_claw_config_t *claw, void *)
 }
 static bool network_ready(void *)
 {
-    wifi_ap_record_t record{};
     auto *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t info{};
-    return esp_wifi_sta_get_ap_info(&record) == ESP_OK && netif &&
+    return netif && esp_netif_is_netif_up(netif) &&
         esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr;
 }
 static esp_err_t wifi_status(http_server_wifi_status_t *out)
@@ -232,8 +239,7 @@ static esp_err_t settings_factory_reset(void *)
     if (err != ESP_OK) ESP_LOGE(TAG, "Factory reset cleanup failed: %s", esp_err_to_name(err));
     return err;
 }
-static mosaic_system_boot_stage_t s_boot_stage = MOSAIC_SYSTEM_BOOT_SETUP;
-static bool s_boot_stage_initialized;
+static mosaic_system_boot_stage_t s_boot_stage = MOSAIC_SYSTEM_BOOT_HOME;
 static portMUX_TYPE s_wifi_ui_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint16_t s_wifi_disconnect_reason;
 static uint32_t s_wifi_operation_id;
@@ -243,17 +249,10 @@ static uint32_t s_scan_revision;
 static size_t s_scan_count;
 static mosaic_settings_wifi_ap_t s_scan_cache[MOSAIC_SETTINGS_WIFI_SCAN_MAX];
 
-/* Saved credentials, rather than the timing of DHCP or Matter commissioning,
- * decide whether boot needs Wi-Fi setup. Factory reset clears those credentials. */
+/* Open the bridge launcher on every boot; Wi-Fi setup remains in Settings. */
 static esp_err_t system_get_boot_stage(void *, mosaic_system_boot_stage_t *stage)
 {
     if (!stage) return ESP_ERR_INVALID_ARG;
-    if (!s_boot_stage_initialized) {
-        wifi_config_t config{};
-        ESP_RETURN_ON_ERROR(esp_wifi_get_config(WIFI_IF_STA, &config), TAG, "Read boot Wi-Fi configuration");
-        s_boot_stage = config.sta.ssid[0] ? MOSAIC_SYSTEM_BOOT_HOME : MOSAIC_SYSTEM_BOOT_SETUP;
-        s_boot_stage_initialized = true;
-    }
     *stage = s_boot_stage;
     return ESP_OK;
 }
@@ -261,7 +260,6 @@ static esp_err_t system_set_boot_stage(void *, mosaic_system_boot_stage_t stage)
 {
     if (stage < MOSAIC_SYSTEM_BOOT_SETUP || stage > MOSAIC_SYSTEM_BOOT_HOME) return ESP_ERR_INVALID_ARG;
     s_boot_stage = stage;
-    s_boot_stage_initialized = true;
     return ESP_OK;
 }
 /* Read Matter's STA directly on every UI poll. A cached startup snapshot can
@@ -284,8 +282,11 @@ static esp_err_t settings_get_wifi_status(void *, mosaic_settings_network_t *net
     wifi_ap_record_t record{};
     auto *netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
     esp_netif_ip_info_t info{};
-    network->connected = network->enabled && esp_wifi_sta_get_ap_info(&record) == ESP_OK &&
-        netif && esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr;
+    // Query AP details only while the STA has a live IP connection; the Wi-Fi
+    // driver logs a warning for every AP query while disconnected.
+    network->connected = network->enabled && netif && esp_netif_is_netif_up(netif) &&
+        esp_netif_get_ip_info(netif, &info) == ESP_OK && info.ip.addr &&
+        esp_wifi_sta_get_ap_info(&record) == ESP_OK;
     if (network->connected) {
         snprintf(network->ip, sizeof(network->ip), IPSTR, IP2STR(&info.ip));
         network->rssi = record.rssi;
@@ -476,16 +477,80 @@ static void mount_filesystems()
     esp_vfs_littlefs_conf_t data{};
     data.base_path = "/data"; data.partition_label = "storage";
     data.format_if_mount_failed = !initialized;
-    ESP_ERROR_CHECK(esp_vfs_littlefs_register(&data));
+    err = esp_vfs_littlefs_register(&data);
+    if (err == ESP_FAIL && !data.format_if_mount_failed) {
+        // Firmware layouts can overlap storage. Rebuild an unreadable filesystem,
+        // but propagate allocation and configuration errors without formatting.
+        ESP_LOGW(TAG, "Cannot mount /data; reformatting storage will erase saved application data");
+        data.format_if_mount_failed = true;
+        err = esp_vfs_littlefs_register(&data);
+    }
+    ESP_ERROR_CHECK(err);
     ESP_ERROR_CHECK(nvs_set_u8(boot, "data_mounted", 1)); ESP_ERROR_CHECK(nvs_commit(boot)); nvs_close(boot);
     ESP_ERROR_CHECK(claw_paths_set(CLAW_PATH_DATA, "/data"));
     ESP_ERROR_CHECK(claw_paths_set(CLAW_PATH_SYSTEM, "/system"));
 }
+static esp_err_t clear_residual_softap_mode(void)
+{
+    // Firmware variants share the Wi-Fi driver's NVS state. Clear AP mode
+    // before Matter initializes Wi-Fi, without creating the namespace on first boot.
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open("nvs.net80211", NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    ESP_RETURN_ON_ERROR(err, TAG, "Open retained Wi-Fi state");
+    uint8_t opmode = 0;
+    err = nvs_get_u8(handle, "opmode", &opmode);
+    nvs_close(handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
+    ESP_RETURN_ON_ERROR(err, TAG, "Read retained Wi-Fi mode");
+    if (opmode != WIFI_MODE_AP && opmode != WIFI_MODE_APSTA) return ESP_OK;
+
+    ESP_RETURN_ON_ERROR(nvs_open("nvs.net80211", NVS_READWRITE, &handle),
+                        TAG, "Open retained Wi-Fi state for update");
+    err = nvs_set_u8(handle, "opmode", WIFI_MODE_STA);
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    ESP_RETURN_ON_ERROR(err, TAG, "Clear retained SoftAP mode");
+    ESP_LOGI(TAG, "Cleared retained SoftAP mode");
+    return ESP_OK;
+}
+
+#if CONFIG_ESP_IRIS_ENABLE && CONFIG_ESP_IRIS_TRANSPORT_USB
+static void iris_start_task(void *arg)
+{
+    // TinyUSB uses its caller's default task notification for startup. Keep
+    // that handshake separate from notifications used by the board drivers.
+    iris_ota_support_start();
+    xSemaphoreGive(static_cast<SemaphoreHandle_t>(arg));
+    vTaskDelete(nullptr);
+}
+
+static void start_iris_usb()
+{
+    SemaphoreHandle_t ready = xSemaphoreCreateBinary();
+    if (!ready) ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    BaseType_t created = xTaskCreate(iris_start_task, "iris_start",
+                                    CONFIG_ESP_MAIN_TASK_STACK_SIZE, ready,
+                                    uxTaskPriorityGet(nullptr), nullptr);
+    if (created != pdPASS) {
+        vSemaphoreDelete(ready);
+        ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
+    }
+    // Preserve synchronous startup without consuming app_main notifications.
+    xSemaphoreTake(ready, portMAX_DELAY);
+    vSemaphoreDelete(ready);
+}
+#endif
+
 extern "C" void app_main()
 {
+#if CONFIG_ESP_IRIS_ENABLE
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_iris_boot_probe());
+#endif
     ESP_ERROR_CHECK(bridge_memory_init());
     bridge_memory_log("before storage");
     ESP_ERROR_CHECK(nvs_flash_init()); /* Never silently erase Matter identities on error. */
+    ESP_ERROR_CHECK_WITHOUT_ABORT(clear_residual_softap_mode());
     mount_filesystems();
     bridge_memory_log("after storage");
     s_config_lock = xSemaphoreCreateMutex();
@@ -506,6 +571,10 @@ extern "C" void app_main()
     auto *claw = static_cast<app_claw_config_t *>(calloc(1, sizeof(app_claw_config_t)));
     if (!config || !claw) ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(app_config_load(config)); app_config_to_claw(config, claw);
+#if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
+    char timezone[sizeof(config->time_timezone)];
+    snprintf(timezone, sizeof(timezone), "%s", config->time_timezone);
+#endif
     ESP_ERROR_CHECK(app_claw_set_save_config_callback(save_claw, nullptr));
     ESP_ERROR_CHECK(app_claw_set_network_ready_callback(network_ready, nullptr));
 #if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
@@ -554,6 +623,17 @@ extern "C" void app_main()
 #endif
     ESP_ERROR_CHECK(http_server_init(&http));
     ESP_ERROR_CHECK(bridge_core_start(s_matter_core));
+    {
+        wifi_mode_t mode = WIFI_MODE_NULL;
+        if (esp_wifi_get_mode(&mode) == ESP_OK &&
+            (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA)) {
+            ESP_LOGW(TAG, "Clearing unexpected SoftAP Wi-Fi mode (%d) -> STA", (int)mode);
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_wifi_set_mode(WIFI_MODE_STA));
+        }
+    }
+#if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
+    ESP_ERROR_CHECK(bridge_environment_start(timezone));
+#endif
     ESP_ERROR_CHECK(http_server_matter_set_bridge(s_matter_core, s_matter_dev_mngr));
     const claw_matter_bridge_config_t bridge_config = {
         .core = s_matter_core,
@@ -595,6 +675,13 @@ extern "C" void app_main()
     ESP_ERROR_CHECK(http_server_webim_bind_im());
 #endif
     bridge_memory_log("ready");
+#if CONFIG_ESP_IRIS_ENABLE
+#if CONFIG_ESP_IRIS_TRANSPORT_USB
+    start_iris_usb();
+#else
+    iris_ota_support_start();
+#endif
+#endif
 #if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
     ESP_LOGI(TAG, "Configure Wi-Fi in CLAW Settings, then open Matter Bridge for on-network pairing");
 #else

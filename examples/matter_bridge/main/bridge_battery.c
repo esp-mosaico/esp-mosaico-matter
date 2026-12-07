@@ -20,6 +20,7 @@
 
 static const char *TAG = "bridge_battery";
 static esp_timer_handle_t s_timer;
+static bq27220_handle_t s_battery;
 static portMUX_TYPE s_sample_lock = portMUX_INITIALIZER_UNLOCKED;
 static mosaic_settings_battery_t s_sample;
 static bool s_charging;
@@ -29,18 +30,24 @@ static esp_err_t s_last_read_error;
 
 static esp_err_t read_battery(mosaic_settings_battery_t *sample)
 {
-    if (!esp_board_manager_check_name("battery_monitor")) {
-        return ESP_ERR_NOT_SUPPORTED;
-    }
-    void *battery = NULL;
-    esp_err_t error = esp_board_manager_get_device_handle("battery_monitor", &battery);
-    if (error != ESP_OK || battery == NULL) {
-        error = esp_board_manager_init_device_by_name("battery_monitor");
-        if (error != ESP_OK) return error;
+    esp_err_t error;
+    if (s_battery == NULL) {
+        if (!esp_board_manager_check_name("battery_monitor")) {
+            return ESP_ERR_NOT_SUPPORTED;
+        }
+        bq27220_handle_t battery = NULL;
         error = esp_board_manager_get_device_handle("battery_monitor", &battery);
-        if (error != ESP_OK) return error;
+        if (error != ESP_OK || battery == NULL) {
+            error = esp_board_manager_init_device_by_name("battery_monitor");
+            if (error != ESP_OK) return error;
+            error = esp_board_manager_get_device_handle("battery_monitor", &battery);
+            if (error != ESP_OK) return error;
+        }
+        if (battery == NULL) return ESP_ERR_INVALID_STATE;
+        // The onboard gauge stays initialized for the sampler's lifetime.
+        s_battery = battery;
     }
-    if (battery == NULL) return ESP_ERR_INVALID_STATE;
+    const bq27220_handle_t battery = s_battery;
 
     battery_status_t status = {0};
     error = bq27220_get_battery_status(battery, &status);

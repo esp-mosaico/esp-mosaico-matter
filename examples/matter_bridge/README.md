@@ -44,6 +44,8 @@ Source `/path/to/esp-idf/export.sh` in each new terminal before using `idf.py`.
 
 ### 2. Build and flash
 
+To install without building, open [Matter bridge in Idea Center](https://mosaico.ai/en/software/Rg8pEwBbK4qZ).
+
 Run from this repository's root:
 
 ```sh
@@ -65,8 +67,12 @@ use different storage layouts.
 
 ### 3. Connect and commission the bridge
 
-1. On first boot, select your Wi-Fi network in the on-device setup and enter
-   its password. Finish or skip the remaining esp-claw setup steps.
+The bridge boots directly to the launcher with **Matter**, **Claw**, and
+**Settings**.
+
+1. For on-network commissioning, open **Settings** and connect to Wi-Fi.
+   Alternatively, leave an uncommissioned bridge offline and let your Matter
+   controller provide Wi-Fi credentials during BLE commissioning.
 2. Open **Matter** from the launcher. It displays a QR code and manual
    setup code for a 180-second commissioning window.
 3. In your Matter controller, add a Matter device and scan the displayed QR
@@ -76,9 +82,8 @@ use different storage layouts.
    described below, then control them from your Matter controller.
 
 If the window expires, tap **Reopen pairing** or leave and reopen **Matter**.
-When the bridge is uncommissioned and offline, the app offers BLE commissioning so the
-controller can supply Wi-Fi credentials. After setup, saved Wi-Fi credentials
-are reused on subsequent boots. Change them through Settings when needed.
+Saved Wi-Fi credentials are reused on subsequent boots. Change them through
+**Settings** when needed.
 
 ### 4. Plug in an accessory
 

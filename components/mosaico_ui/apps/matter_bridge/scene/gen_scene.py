@@ -60,8 +60,8 @@ def main():
                        size=24, callback="matter_bridge_board_info"))
     objs.append(label(qr_group, 24, 76, 432, 40, "Matter Setup", size=40,
                       color="#FCFCFF"))
-    objs.append(label(qr_group, 24, 120, 417, 34,
-                      "Scan with your home app to connect.", size=24,
+    objs.append(label(qr_group, 24, 120, 432, 34,
+                      "Scan with your home app to connect.", size=20,
                       color=MUTED))
     plate_x = (CONTENT_W - PLATE_SIZE) // 2
     plate_y = 154

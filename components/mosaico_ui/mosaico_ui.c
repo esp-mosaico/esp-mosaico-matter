@@ -460,9 +460,17 @@ esp_err_t mosaico_ui_start(void)
     };
     ESP_RETURN_ON_ERROR(esp_timer_create(&idle_timer_args, &s_screen_idle_timer),
                         TAG, "create screen idle timer");
-    if (xTaskCreate(screen_power_task, "screen_power",
+    BaseType_t screen_task_ok;
+#if defined(CONFIG_SPIRAM) && defined(CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM)
+    screen_task_ok = xTaskCreateWithCaps(screen_power_task, "screen_power",
                     SCREEN_POWER_TASK_STACK, NULL, 4,
-                    &s_screen_task) != pdPASS) {
+                    &s_screen_task, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+#else
+    screen_task_ok = xTaskCreate(screen_power_task, "screen_power",
+                    SCREEN_POWER_TASK_STACK, NULL, 4,
+                    &s_screen_task);
+#endif
+    if (screen_task_ok != pdPASS) {
         s_screen_task = NULL;
         (void)esp_timer_delete(s_screen_idle_timer);
         s_screen_idle_timer = NULL;
