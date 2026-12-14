@@ -11,10 +11,10 @@
 extern "C" {
 #endif
 
-/** Start the device battery sampler and publish subsequent revisions. */
+/** Start battery gauge initialization and sampling in a background task. */
 esp_err_t mosaic_battery_platform_start(void);
 
-/** Return the last valid sample, or an unavailable snapshot before first read. */
+/** Return the cached sample, or an unavailable snapshot before the first valid sample. */
 esp_err_t mosaic_battery_platform_get(
     mosaic_settings_battery_t *ret_battery);
 

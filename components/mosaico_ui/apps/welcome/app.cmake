@@ -8,8 +8,7 @@ set(MOSAIC_APP_GENERATED_HEADERS
     welcome_intro_actions.h welcome_intro_binds.h welcome_intro_objects.h
     welcome_keys_actions.h welcome_keys_binds.h welcome_keys_objects.h
     welcome_g1_actions.h welcome_g1_binds.h welcome_g1_objects.h
-    welcome_g2_actions.h welcome_g2_binds.h welcome_g2_objects.h
-    welcome_g4_actions.h welcome_g4_binds.h welcome_g4_objects.h)
+    welcome_g2_actions.h welcome_g2_binds.h welcome_g2_objects.h)
 set(MOSAIC_APP_TICK_MS 250)
 
 set(MOSAIC_APP_REQUIRED 1)

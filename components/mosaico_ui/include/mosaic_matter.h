@@ -11,6 +11,8 @@
 extern "C" {
 #endif
 
+enum { MOSAIC_MATTER_START_SCAN = 1 };
+
 /** Supplies the Local Fabric handles used by the controller-facing Matter app. */
 void mosaic_matter_set_local_fabric(fabric_core_handle_t core,
                                     fabric_manager_handle_t manager);

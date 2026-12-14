@@ -49,7 +49,10 @@ set(FT_DISABLE_ZLIB ON CACHE BOOL "Disable FreeType external zlib support" FORCE
 
 project(matter_hub VERSION 0.1.0)
 
-if(CONFIG_CAMERA_BUFFER_POOL_ENABLE)
+if(CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE)
+    set(MATTER_SCAN_FLASH_STATUS ON)
+endif()
+if(CONFIG_CAMERA_BUFFER_POOL_ENABLE OR MATTER_SCAN_FLASH_STATUS)
     include("${CMAKE_CURRENT_LIST_DIR}/components/camera_buffer_pool/cmake/integrate.cmake")
 endif()
 
@@ -80,6 +83,26 @@ edge_agent_patch_file_replace(
     "        static matter_controller_client s_instance;"
     "        static EXT_RAM_BSS_ATTR matter_controller_client s_instance;"
     "esp_matter_controller_client_ext_ram_bss"
+)
+
+# RemoveFabric can return a valid NOCResponse containing a rejection.
+edge_agent_patch_file_replace(
+    "${CMAKE_SOURCE_DIR}/managed_components/espressif__esp_matter/connectedhomeip/connectedhomeip/src/controller/CurrentFabricRemover.cpp"
+    [=[    FinishRemoveCurrentFabric(context, CHIP_NO_ERROR);
+}
+
+void CurrentFabricRemover::OnCommandFailure]=]
+    [=[    if (data.statusCode != OperationalCredentials::NodeOperationalCertStatusEnum::kOk)
+    {
+        ChipLogError(Controller, "RemoveFabric rejected: %u", static_cast<unsigned>(data.statusCode));
+        FinishRemoveCurrentFabric(context, CHIP_ERROR_INTERNAL);
+        return;
+    }
+    FinishRemoveCurrentFabric(context, CHIP_NO_ERROR);
+}
+
+void CurrentFabricRemover::OnCommandFailure]=]
+    "esp_matter_remove_fabric_response_status"
 )
 
 # A pending BTP acknowledgement timer can run after NimBLE reports a GAP

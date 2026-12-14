@@ -130,6 +130,8 @@ void fabric_core_chip_stop(fabric_core_handle_t core);
 esp_err_t fabric_core_store_load(fabric_core_handle_t core);
 /** Persists the complete commissioned node set. */
 esp_err_t fabric_core_store_nodes(fabric_core_handle_t core);
+/** Persists the commissioned nodes with one entry excluded. */
+esp_err_t fabric_core_store_node_removal(fabric_core_handle_t core, size_t index);
 /** Erases persisted Local Fabric Core records. */
 esp_err_t fabric_core_store_erase(fabric_core_handle_t core);
 /** Starts subscriptions for all commissioned nodes. */
@@ -165,12 +167,19 @@ esp_err_t fabric_core_chip_invoke_command(
     fabric_core_handle_t core, const fabric_core_command_path_t *path,
     const char *arguments_json, fabric_core_request_id_t request_id,
     fabric_core_request_completion_cb_t completion_cb, void *user_ctx);
+enum class fabric_core_remove_mode {
+    unpair,
+    unpair_or_forget,
+    forget,
+};
+
 /** Dispatches commissioned-node removal through the CHIP integration. */
 esp_err_t
-fabric_core_chip_remove_node(fabric_core_handle_t core, uint64_t node_id, bool force,
-                         fabric_core_request_id_t request_id,
-                         fabric_core_request_completion_cb_t completion_cb,
-                         void *user_ctx);
+fabric_core_chip_remove_node(fabric_core_handle_t core, uint64_t node_id,
+                             fabric_core_remove_mode mode,
+                             fabric_core_request_id_t request_id,
+                             fabric_core_request_completion_cb_t completion_cb,
+                             void *user_ctx);
 
 /** Maps a CHIP error to the public ESP-IDF error domain. */
 esp_err_t fabric_core_from_chip_error(CHIP_ERROR error);

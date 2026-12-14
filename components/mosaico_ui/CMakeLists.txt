@@ -110,6 +110,8 @@ endif()
 gsp_enable_freetype()
 
 if(NOT CMAKE_BUILD_EARLY_EXPANSION)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE
+        MOSAIC_HUB_QUICK_SETTINGS=${MOSAIC_HUB_QUICK_SETTINGS})
     if("ai_create" IN_LIST MOSAIC_APP_BUNDLE_NAMES)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE MOSAICO_UI_WITH_CLAW=1)
     endif()

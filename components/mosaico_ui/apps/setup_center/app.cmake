@@ -7,6 +7,8 @@ set(MOSAIC_APP_SCENE_DIR scene)
 set(MOSAIC_APP_SCENE_JSON scene/setup_center_480.json)
 set(MOSAIC_APP_GENERATOR scene/gen_scene.py)
 set(MOSAIC_APP_SCENE_SOURCES
+    ../../common/assets/xiaozhi_console_qr.png
+    ../../common/xiaozhi_pairing_scene.py
     scene/setup_html_back.png
     scene/setup_html_chevron.png
     scene/setup_html_refresh.png

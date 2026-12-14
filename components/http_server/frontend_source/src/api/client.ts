@@ -692,18 +692,18 @@ export function invokeMatterAction(
   );
 }
 
-export function fetchMatterOperation(requestId: number) {
+export function fetchMatterOperation(requestId: number, signal?: AbortSignal) {
   return request<MatterOperationStatus>(
     `/api/matter/operations/${requestId}`,
-    undefined,
+    { signal },
     'Failed to read Matter operation status',
   );
 }
 
-export function removeMatterDevice(id: number) {
+export function removeMatterDevice(id: number, force = false, signal?: AbortSignal) {
   return request<{ ok?: boolean; request_id?: number }>(
-    `/api/matter/devices/${encodeURIComponent(id)}`,
-    jsonInit('DELETE'),
+    `/api/matter/devices/${encodeURIComponent(id)}${force ? '?force=true' : ''}`,
+    { ...jsonInit('DELETE'), signal },
     'Failed to remove device',
   );
 }

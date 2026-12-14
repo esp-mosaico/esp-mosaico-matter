@@ -221,6 +221,11 @@ esp_err_t fabric_core_remove_node(fabric_core_handle_t core, uint64_t node_id,
                               bool force, fabric_core_request_id_t *out_request_id,
                               fabric_core_request_completion_cb_t completion_cb,
                               void *user_ctx);
+/** Removes a node from the local fabric records asynchronously. */
+esp_err_t fabric_core_forget_node(fabric_core_handle_t core, uint64_t node_id,
+                                fabric_core_request_id_t *out_request_id,
+                                fabric_core_request_completion_cb_t completion_cb,
+                                void *user_ctx);
 /** Removes all Local Fabric state using the platform factory-reset path. */
 esp_err_t fabric_core_factory_reset(fabric_core_handle_t core);
 /** Immediately retries a node subscription currently in backoff. */

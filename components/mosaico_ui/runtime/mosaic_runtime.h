@@ -37,6 +37,7 @@ typedef struct mosaic_event {
     mosaic_event_type_t type;
     int64_t timestamp_us;
     union {
+        uint32_t start_arg;
         struct {
             uint16_t action_id;
             uint32_t arg;
@@ -75,7 +76,10 @@ typedef struct {
     esp_err_t (*open_app)(void* ctx, const mosaic_app_descriptor_t* app,
         mosaic_platform_ui_event_cb_t event_cb, void* event_ctx,
         mosaic_platform_app_handle_t* ret_app);
-    /** Replace one non-root App with another without exposing the root UI. */
+    /** Replace one non-root App with another without exposing the root UI.
+     * On error, return current through ret_app if it is still open, or NULL
+     * if the platform has already closed it.
+     */
     esp_err_t (*replace_app)(void* ctx, mosaic_platform_app_handle_t current,
         const mosaic_app_descriptor_t* next,
         mosaic_platform_ui_event_cb_t event_cb, void* event_ctx,
@@ -107,6 +111,8 @@ esp_err_t mosaic_runtime_step(mosaic_runtime_handle_t runtime, int64_t now_us);
 
 esp_err_t mosaic_runtime_request_app(
     mosaic_runtime_handle_t runtime, const char* name);
+esp_err_t mosaic_runtime_request_app_with_arg(
+    mosaic_runtime_handle_t runtime, const char* name, uint32_t start_arg);
 /** Request the active App's authored back action on the runtime owner task. */
 esp_err_t mosaic_runtime_back(mosaic_runtime_handle_t runtime);
 /** Dispatches a platform-originated pointer sample to app logic only. */

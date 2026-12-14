@@ -20,6 +20,12 @@
 #include "mosaic_hub_objects.h"
 #include "mosaic_runtime.h"
 #include "mosaico_ui.h"
+#if MOSAIC_HUB_QUICK_SETTINGS
+#include "mosaic_matter.h"
+#endif
+#if MOSAICO_UI_WITH_XIAOZHI
+#include "mosaic_xiaozhi_app.h"
+#endif
 
 #define MOSAIC_LOADER_QUEUE_DEPTH 32U
 #define MOSAIC_LOADER_STEP_MS 16U
@@ -48,7 +54,10 @@ typedef struct {
             int32_t y;
             bool pressed;
         } pointer;
-        const mosaic_app_descriptor_t* app;
+        struct {
+            const mosaic_app_descriptor_t* app;
+            uint32_t start_arg;
+        } request_app;
         struct {
             uint16_t app_id;
             uint32_t revision;
@@ -152,13 +161,36 @@ static void process_command(const mosaic_loader_command_t* command)
         return;
     }
     if (command->type == MOSAIC_LOADER_COMMAND_REQUEST_APP
-        && command->data.app != NULL) {
-        esp_err_t err
-            = mosaic_runtime_request_app(s_runtime, command->data.app->name);
+        && command->data.request_app.app != NULL) {
+        const mosaic_app_descriptor_t* app = command->data.request_app.app;
+        const uint32_t start_arg = command->data.request_app.start_arg;
+#if MOSAIC_HUB_QUICK_SETTINGS
+        const bool matter_scan = start_arg == MOSAIC_MATTER_START_SCAN &&
+            app == mosaic_app_descriptor_for_name("matter");
+        /* Drop shortcut taps queued behind a successful switch out of Hub. */
+        if (matter_scan && mosaic_runtime_active_app(s_runtime) != mosaic_app_root()) {
+            return;
+        }
+#endif
+#if MOSAICO_UI_WITH_XIAOZHI
+        if (start_arg == MOSAIC_XIAOZHI_START_CHAT &&
+                app == mosaic_app_descriptor_for_name("xiaozhi") &&
+                mosaic_runtime_active_app(s_runtime) == app) {
+            mosaic_xiaozhi_request_chat();
+            return;
+        }
+#endif
+        esp_err_t err = mosaic_runtime_request_app_with_arg(s_runtime, app->name, start_arg);
         if (err != ESP_OK) {
             printf("mosaic_loader: request %s failed: %s\n",
-                command->data.app->name, esp_err_to_name(err));
+                app->name, esp_err_to_name(err));
         }
+#if MOSAIC_HUB_QUICK_SETTINGS
+        else if (matter_scan) {
+            (void)esp_gsp_drawer_close(mosaic_esp_platform_ui(s_platform),
+                                       GSP_OBJ_KEY_QUICK_DRAWER, false);
+        }
+#endif
         return;
     }
     if (command->type == MOSAIC_LOADER_COMMAND_INVALIDATE_APP) {
@@ -381,14 +413,14 @@ esp_err_t mosaic_loader_start_hub(void)
     return err;
 }
 
-esp_err_t mosaic_loader_request(const mosaic_app_descriptor_t* app)
+static esp_err_t request_app(const mosaic_app_descriptor_t* app, uint32_t start_arg)
 {
     if (s_command_queue == NULL || app == NULL) {
         return app == NULL ? ESP_ERR_INVALID_ARG : ESP_ERR_INVALID_STATE;
     }
     const mosaic_loader_command_t command = {
         .type = MOSAIC_LOADER_COMMAND_REQUEST_APP,
-        .data.app = app,
+        .data.request_app = { .app = app, .start_arg = start_arg },
     };
     if (xQueueSend(s_command_queue, &command, 0) != pdTRUE) {
         printf("mosaic_loader: request queue full for %s\n", app->name);
@@ -396,6 +428,25 @@ esp_err_t mosaic_loader_request(const mosaic_app_descriptor_t* app)
     }
     return ESP_OK;
 }
+
+esp_err_t mosaic_loader_request(const mosaic_app_descriptor_t* app)
+{
+    return request_app(app, 0);
+}
+
+#if MOSAIC_HUB_QUICK_SETTINGS
+esp_err_t mosaic_loader_request_matter_scan(void)
+{
+    return request_app(mosaic_app_descriptor_for_name("matter"), MOSAIC_MATTER_START_SCAN);
+}
+#endif
+
+#if MOSAICO_UI_WITH_XIAOZHI
+esp_err_t mosaic_loader_request_xiaozhi_chat(void)
+{
+    return request_app(mosaic_app_descriptor_for_name("xiaozhi"), MOSAIC_XIAOZHI_START_CHAT);
+}
+#endif
 
 esp_err_t mosaic_loader_request_back(void)
 {

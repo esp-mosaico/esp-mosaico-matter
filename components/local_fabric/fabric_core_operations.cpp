@@ -5,6 +5,7 @@
  */
 #include "fabric_core_private.h"
 
+#include "esp_log.h"
 #include "esp_matter.h"
 #include "esp_matter_client.h"
 #include "esp_matter_controller_client.h"
@@ -410,45 +411,42 @@ public:
 
     void removed(CHIP_ERROR chip_error)
     {
+        if (chip_error == CHIP_NO_ERROR || force) {
+            forget();
+        } else {
+            finish(fabric_core_from_chip_error(chip_error));
+        }
+    }
+
+    void forget()
+    {
         esp_matter::lock::ScopedChipStackLock lock(portMAX_DELAY);
-        esp_err_t error = fabric_core_from_chip_error(chip_error);
-        if (error == ESP_OK || force) {
-            fabric_core_subscriptions_stop(core);
-            size_t index = 0;
-            while (index < core->node_count &&
-                   core->nodes[index].node_id != node_id) {
-                ++index;
-            }
-            if (index == core->node_count) {
-                error = ESP_ERR_NOT_FOUND;
-            } else {
-                for (size_t move = index + 1; move < core->node_count; ++move) {
-                    core->nodes[move - 1] = core->nodes[move];
-                }
-                memset(&core->nodes[core->node_count - 1], 0,
-                       sizeof(core->nodes[0]));
-                --core->node_count;
-            }
-            if (error == ESP_OK || force) {
-                esp_err_t store_error = fabric_core_store_nodes(core);
-                if (store_error != ESP_OK) {
-                    error = store_error;
-                } else {
-                    fabric_core_private_notify_node_set_changed(core);
-                    if (force) {
-                        error = ESP_OK;
-                    }
-                }
-            }
-            bool restart = core->lifecycle == FABRIC_CORE_RUNNING;
-            if (restart) {
-                esp_err_t restart_error = fabric_core_subscriptions_start(core);
-                if (error == ESP_OK) {
-                    error = restart_error;
-                }
+        const auto *node = fabric_core_find_node(core, node_id);
+        if (node == nullptr) {
+            finish(ESP_ERR_NOT_FOUND);
+            return;
+        }
+        const size_t index = node - core->nodes;
+        const esp_err_t error = fabric_core_store_node_removal(core, index);
+        if (error != ESP_OK) {
+            finish(error);
+            return;
+        }
+
+        fabric_core_subscriptions_stop(core);
+        for (size_t move = index + 1; move < core->node_count; ++move) {
+            core->nodes[move - 1] = core->nodes[move];
+        }
+        core->nodes[--core->node_count] = {};
+        fabric_core_private_notify_node_set_changed(core);
+        if (core->lifecycle == FABRIC_CORE_RUNNING) {
+            const esp_err_t restart_error = fabric_core_subscriptions_start(core);
+            if (restart_error != ESP_OK) {
+                ESP_LOGW("fabric_core", "Could not restart subscriptions: %s",
+                         esp_err_to_name(restart_error));
             }
         }
-        finish(error);
+        finish(ESP_OK);
     }
 
 private:
@@ -468,11 +466,11 @@ void fabric_core_remove_complete(chip::NodeId node_id, CHIP_ERROR error)
     }
 }
 
-void fabric_core_force_remove_work(intptr_t context)
+void fabric_core_forget_work(intptr_t context)
 {
     auto *operation = reinterpret_cast<remove_operation *>(context);
     s_remove_operation = nullptr;
-    operation->removed(CHIP_ERROR_INTERNAL);
+    operation->forget();
 }
 
 template <typename Operation, typename... Arguments>
@@ -535,7 +533,7 @@ esp_err_t fabric_core_chip_invoke_command(
 }
 
 esp_err_t fabric_core_chip_remove_node(
-    fabric_core_handle_t core, uint64_t node_id, bool force,
+    fabric_core_handle_t core, uint64_t node_id, fabric_core_remove_mode mode,
     fabric_core_request_id_t request_id,
     fabric_core_request_completion_cb_t completion_cb, void *user_ctx)
 {
@@ -546,6 +544,7 @@ esp_err_t fabric_core_chip_remove_node(
     if (s_remove_operation != nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
+    const bool force = mode == fabric_core_remove_mode::unpair_or_forget;
     auto *operation = new (std::nothrow) remove_operation(
         core, node_id, force, request_id, completion_cb, user_ctx);
     if (operation == nullptr) {
@@ -557,18 +556,20 @@ esp_err_t fabric_core_chip_remove_node(
         return pending_error;
     }
     s_remove_operation = operation;
-    esp_err_t error = esp_matter::controller::matter_controller_client::
-        get_instance().unpair(node_id, fabric_core_remove_complete);
-    if (error == ESP_OK) {
-        return ESP_OK;
+    if (mode != fabric_core_remove_mode::forget) {
+        const esp_err_t error = esp_matter::controller::matter_controller_client::
+            get_instance().unpair(node_id, fabric_core_remove_complete);
+        if (error == ESP_OK) {
+            return ESP_OK;
+        }
+        if (!force) {
+            s_remove_operation = nullptr;
+            operation->abandon();
+            return error;
+        }
     }
-    if (!force) {
-        s_remove_operation = nullptr;
-        operation->abandon();
-        return error;
-    }
-    CHIP_ERROR schedule_error = chip::DeviceLayer::PlatformMgr().ScheduleWork(
-        fabric_core_force_remove_work, reinterpret_cast<intptr_t>(operation));
+    const CHIP_ERROR schedule_error = chip::DeviceLayer::PlatformMgr().ScheduleWork(
+        fabric_core_forget_work, reinterpret_cast<intptr_t>(operation));
     if (schedule_error != CHIP_NO_ERROR) {
         s_remove_operation = nullptr;
         operation->abandon();

@@ -29,6 +29,9 @@
 #include "freertos/task.h"
 #include "linux/videodev2.h"
 #include "mosaico_camera_service.h"
+#if MOSAIC_HUB_QUICK_SETTINGS
+#include "mosaico_module_mgr.h"
+#endif
 #endif
 
 #define MOSAIC_CAMERA_W 480U
@@ -80,6 +83,10 @@ typedef struct {
     bool capture_pending;
     bool capture_use_flash;
     bool flash_enabled;
+    bool flash_ready;
+    bool flash_pending;
+    bool flash_target;
+    bool flash_needs_off;
     bool mirror_x;
     mosaic_camera_view_t view;
     mosaic_camera_frame_cb_t frame_callback;
@@ -99,9 +106,19 @@ static bool camera_is_stopping(void)
     return stopping;
 }
 
-static bool camera_board_present(void)
+static esp_err_t camera_get_available(mosaico_camera_handle_t *camera)
 {
-    return mosaico_camera_service_is_available();
+#if MOSAIC_HUB_QUICK_SETTINGS
+    mosaico_module_mgr_info_t info;
+    if (mosaico_module_mgr_get_info(MOSAICO_MODULE_MGR_SLOT_LEFT, &info) != ESP_OK ||
+        info.presence != MOSAICO_MODULE_PRESENCE_PRESENT ||
+        info.descriptor_state != MOSAICO_MODULE_DESCRIPTOR_VALID ||
+        info.eeprom.board_type != MOSAICO_BOARD_TYPE_CAMERA) {
+        *camera = NULL;
+        return ESP_ERR_NOT_FOUND;
+    }
+#endif
+    return mosaico_camera_service_get_default(camera);
 }
 
 static void camera_set_missing_hint(esp_gsp_handle_t ui, bool visible)
@@ -341,13 +358,61 @@ static bool camera_mirror_x_enabled(void)
     return enabled;
 }
 
-static bool camera_flash_enabled(void)
+static void camera_disable_flash(mosaico_camera_handle_t camera)
 {
-    bool enabled;
     portENTER_CRITICAL(&s_camera.lock);
-    enabled = s_camera.flash_enabled;
+    s_camera.flash_ready = false;
+    s_camera.flash_pending = false;
+    const bool needs_off = s_camera.flash_enabled || s_camera.flash_needs_off;
     portEXIT_CRITICAL(&s_camera.lock);
-    return enabled;
+
+    if (camera != NULL && needs_off) {
+        const esp_err_t err = mosaico_camera_flash_stop(camera);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "failed to turn off camera flash: %s", esp_err_to_name(err));
+            return;
+        }
+        portENTER_CRITICAL(&s_camera.lock);
+        s_camera.flash_enabled = false;
+        s_camera.flash_needs_off = false;
+        portEXIT_CRITICAL(&s_camera.lock);
+    }
+}
+
+static void camera_apply_flash_request(mosaico_camera_handle_t camera)
+{
+    portENTER_CRITICAL(&s_camera.lock);
+    const bool pending = s_camera.flash_pending && !s_camera.stopping;
+    const bool target = s_camera.flash_target;
+    portEXIT_CRITICAL(&s_camera.lock);
+    if (!pending) {
+        return;
+    }
+
+    const esp_err_t err = target ? mosaico_camera_flash_trigger(camera)
+                                 : mosaico_camera_flash_stop(camera);
+    portENTER_CRITICAL(&s_camera.lock);
+    s_camera.flash_pending = false;
+    if (err == ESP_OK) {
+        s_camera.flash_enabled = target;
+    } else {
+        s_camera.flash_ready = false;
+    }
+    portEXIT_CRITICAL(&s_camera.lock);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "failed to change camera flash: %s", esp_err_to_name(err));
+        /* Even an unsuccessful enable must not leave the output asserted. */
+        const esp_err_t off = mosaico_camera_flash_stop(camera);
+        portENTER_CRITICAL(&s_camera.lock);
+        s_camera.flash_needs_off = off != ESP_OK;
+        if (!s_camera.flash_needs_off) {
+            s_camera.flash_enabled = false;
+        }
+        portEXIT_CRITICAL(&s_camera.lock);
+        if (off != ESP_OK) {
+            ESP_LOGW(TAG, "camera flash cleanup failed: %s", esp_err_to_name(off));
+        }
+    }
 }
 
 static esp_err_t camera_stop_registered_stream(mosaico_camera_handle_t camera)
@@ -441,6 +506,7 @@ static void camera_restore_after_flash(
 static bool camera_restart_after_timeout(mosaico_camera_handle_t camera,
                                          uint32_t *skip_frames)
 {
+    camera_disable_flash(camera);
     ESP_LOGW(TAG, "camera frame timeout; restarting stream");
     const esp_err_t err = mosaico_camera_restart(camera);
     if (err != ESP_OK) {
@@ -459,6 +525,7 @@ static void camera_capture_task(void *ctx)
     mosaico_camera_handle_t last_camera = NULL;
     uint32_t skip_frames = 0;
     bool waiting_logged = false;
+    bool preview_ready = false;
 
     const ppa_client_config_t ppa_config = {
         .oper_type = PPA_OPERATION_SRM,
@@ -472,8 +539,10 @@ static void camera_capture_task(void *ctx)
 
     while (!camera_is_stopping()) {
         mosaico_camera_handle_t camera = NULL;
-        err = mosaico_camera_service_get_default(&camera);
+        err = camera_get_available(&camera);
         if (err != ESP_OK) {
+            camera_disable_flash(last_camera);
+            preview_ready = false;
             if (last_camera != NULL &&
                     camera_stop_registered_stream(last_camera) != ESP_OK) {
                 vTaskDelay(pdMS_TO_TICKS(100));
@@ -495,8 +564,17 @@ static void camera_capture_task(void *ctx)
         }
 
         if (camera != last_camera) {
+            camera_disable_flash(last_camera);
+            preview_ready = false;
             last_camera = camera;
             err = mosaico_camera_open(camera);
+#if MOSAIC_HUB_QUICK_SETTINGS
+            if (err == ESP_ERR_NOT_FOUND) {
+                last_camera = NULL;
+                vTaskDelay(pdMS_TO_TICKS(100));
+                continue;
+            }
+#endif
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "failed to open camera device: %s; close and reopen Camera to retry",
                          esp_err_to_name(err));
@@ -517,12 +595,6 @@ static void camera_capture_task(void *ctx)
                 camera_set_missing_hint(ui, true);
                 goto done;
             }
-            if (camera_flash_enabled()) {
-                err = mosaico_camera_flash_trigger(camera);
-                if (err != ESP_OK) {
-                    ESP_LOGE(TAG, "failed to enable continuous flash: %s", esp_err_to_name(err));
-                }
-            }
             mosaico_camera_info_t info = {0};
             if (mosaico_camera_get_info(camera, &info) == ESP_OK) {
                 ESP_LOGI(TAG,
@@ -534,16 +606,22 @@ static void camera_capture_task(void *ctx)
             skip_frames = MOSAIC_CAMERA_SKIP_FRAMES;
         }
 
+        camera_apply_flash_request(camera);
+        if (camera_is_stopping()) {
+            break;
+        }
         if (skip_frames > 0) {
             mosaico_camera_frame_t frame = {0};
             err = mosaico_camera_get_frame(camera, &frame);
             if (err != ESP_OK) {
+                preview_ready = false;
                 if (err == ESP_ERR_TIMEOUT && !camera_is_stopping()) {
                     if (!camera_restart_after_timeout(camera, &skip_frames)) {
                         (void)camera_stop_registered_stream(last_camera);
                         last_camera = NULL;
                     }
                 } else if (!camera_is_stopping()) {
+                    camera_disable_flash(camera);
                     ESP_LOGE(TAG, "camera warm-up failed: %s",
                              esp_err_to_name(err));
                     (void)camera_stop_registered_stream(last_camera);
@@ -556,6 +634,8 @@ static void camera_capture_task(void *ctx)
             if (release_err != ESP_OK) {
                 ESP_LOGE(TAG, "camera warm-up frame release failed: %s",
                          esp_err_to_name(release_err));
+                camera_disable_flash(last_camera);
+                (void)camera_stop_registered_stream(last_camera);
                 last_camera = NULL;
                 continue;
             }
@@ -601,12 +681,14 @@ static void camera_capture_task(void *ctx)
                 camera_restore_after_flash(camera, &flash_state);
             }
             frame_finish_write((size_t)slot, false);
+            preview_ready = false;
             if (err == ESP_ERR_TIMEOUT && !camera_is_stopping()) {
                 if (!camera_restart_after_timeout(camera, &skip_frames)) {
                     (void)camera_stop_registered_stream(last_camera);
                     last_camera = NULL;
                 }
             } else if (!camera_is_stopping()) {
+                camera_disable_flash(camera);
                 ESP_LOGE(TAG, "camera capture failed: %s",
                          esp_err_to_name(err));
                 (void)camera_stop_registered_stream(last_camera);
@@ -623,11 +705,16 @@ static void camera_capture_task(void *ctx)
         if (release_err != ESP_OK) {
             ESP_LOGE(TAG, "camera frame release failed: %s",
                      esp_err_to_name(release_err));
+            err = release_err;
         }
         if (err == ESP_OK) {
             mosaic_camera_frame_cb_t frame_callback = NULL;
             void *frame_callback_ctx = NULL;
             portENTER_CRITICAL(&s_camera.lock);
+            if (!preview_ready && !s_camera.stopping) {
+                s_camera.flash_ready = true;
+                preview_ready = true;
+            }
             frame_callback = s_camera.frame_callback;
             frame_callback_ctx = s_camera.frame_callback_ctx;
             portEXIT_CRITICAL(&s_camera.lock);
@@ -657,6 +744,7 @@ static void camera_capture_task(void *ctx)
     }
 
 done:
+    camera_disable_flash(last_camera);
     (void)camera_stop_registered_stream(last_camera);
     if (ppa != NULL) {
         const esp_err_t ppa_err = ppa_unregister_client(ppa);
@@ -689,12 +777,16 @@ esp_err_t mosaic_camera_start(esp_gsp_handle_t ui,
     s_camera.capture_pending = false;
     s_camera.capture_use_flash = false;
     s_camera.flash_enabled = false;
+    s_camera.flash_ready = false;
+    s_camera.flash_pending = false;
+    s_camera.flash_needs_off = false;
     s_camera.capture_path[0] = '\0';
     s_camera.mirror_x = false;
     s_camera.view = *view;
     portEXIT_CRITICAL(&s_camera.lock);
 
-    camera_set_missing_hint(ui, !camera_board_present());
+    mosaico_camera_handle_t camera = NULL;
+    camera_set_missing_hint(ui, camera_get_available(&camera) != ESP_OK);
 
     s_camera.task_done = xSemaphoreCreateBinary();
     s_camera.submit_lock = xSemaphoreCreateMutex();
@@ -766,20 +858,30 @@ esp_err_t mosaic_camera_capture_photo(const char *path, bool use_flash)
 
 esp_err_t mosaic_camera_set_flash_enabled(bool enabled)
 {
+    esp_err_t err = ESP_OK;
     portENTER_CRITICAL(&s_camera.lock);
-    if (!s_camera.started || s_camera.stopping) {
-        portEXIT_CRITICAL(&s_camera.lock);
-        return ESP_ERR_INVALID_STATE;
+    if (!s_camera.started || s_camera.stopping || !s_camera.flash_ready ||
+        s_camera.flash_pending) {
+        err = ESP_ERR_INVALID_STATE;
+    } else if (enabled != s_camera.flash_enabled) {
+        s_camera.flash_target = enabled;
+        s_camera.flash_pending = true;
     }
-    s_camera.flash_enabled = enabled;
     portEXIT_CRITICAL(&s_camera.lock);
+    return err;
+}
 
-    mosaico_camera_handle_t camera = NULL;
-    esp_err_t ret = mosaico_camera_service_get_default(&camera);
-    if (ret != ESP_OK) {
-        return ret;
+mosaic_camera_flash_status_t mosaic_camera_get_flash_status(void)
+{
+    mosaic_camera_flash_status_t status = {0};
+    portENTER_CRITICAL(&s_camera.lock);
+    if (s_camera.started && !s_camera.stopping) {
+        status.ready = s_camera.flash_ready;
+        status.enabled = s_camera.flash_enabled;
+        status.pending = s_camera.flash_pending;
     }
-    return enabled ? mosaico_camera_flash_trigger(camera) : mosaico_camera_flash_stop(camera);
+    portEXIT_CRITICAL(&s_camera.lock);
+    return status;
 }
 
 esp_err_t mosaic_camera_toggle_flip(bool *out_enabled)
@@ -879,6 +981,7 @@ void mosaic_camera_stop(esp_gsp_handle_t ui)
         return;
     }
     s_camera.stopping = true;
+    s_camera.flash_pending = false;
     portEXIT_CRITICAL(&s_camera.lock);
 
     uint16_t canvas_bind = 0;
@@ -928,6 +1031,9 @@ void mosaic_camera_stop(esp_gsp_handle_t ui)
     s_camera.capture_pending = false;
     s_camera.capture_use_flash = false;
     s_camera.flash_enabled = false;
+    s_camera.flash_ready = false;
+    s_camera.flash_pending = false;
+    s_camera.flash_needs_off = false;
     s_camera.capture_path[0] = '\0';
     s_camera.mirror_x = false;
     memset(&s_camera.view, 0, sizeof(s_camera.view));
@@ -1082,6 +1188,11 @@ esp_err_t mosaic_camera_set_flash_enabled(bool enabled)
 {
     (void)enabled;
     return ESP_ERR_NOT_SUPPORTED;
+}
+
+mosaic_camera_flash_status_t mosaic_camera_get_flash_status(void)
+{
+    return (mosaic_camera_flash_status_t){0};
 }
 
 esp_err_t mosaic_camera_toggle_flip(bool *out_enabled)

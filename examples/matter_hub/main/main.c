@@ -85,6 +85,9 @@
 #include "xiaozhi_voice.h"
 #endif
 #include "trial_auth.h"
+#if CONFIG_APP_MATTER_HUB_NO_AGENT
+#include "cap_system.h"
+#endif
 #include "cap_system_platform.h"
 #if CONFIG_ESP_BOARD_ESP_MOSAICO
 #include "mosaico_bsp_bmgr_bridge.h"
@@ -242,7 +245,7 @@ static void log_wifi_startup_config(const app_config_t *config)
              config->ap_behavior[0] ? config->ap_behavior : "keep");
 }
 
-#if CONFIG_APP_MATTER_HUB_CLAW
+#if CONFIG_APP_MATTER_HUB_CLAW || CONFIG_APP_MATTER_HUB_NO_AGENT
 static bool main_network_ready(void *user_ctx)
 {
     wifi_manager_status_t status = {0};
@@ -503,6 +506,27 @@ static esp_err_t main_get_xiaozhi_status(http_server_xiaozhi_status_t *status)
     free(voice);
     return err;
 }
+
+#if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
+static esp_err_t main_get_xiaozhi_pairing(mosaic_setup_xiaozhi_status_t *status)
+{
+    xiaozhi_voice_status_t voice = {0};
+    ESP_RETURN_ON_ERROR(xiaozhi_voice_get_status(&voice), TAG, "get XiaoZhi pairing status");
+
+    *status = (mosaic_setup_xiaozhi_status_t) {
+        .wifi_connected = voice.wifi_connected,
+        .paired = voice.server_connected && !voice.activating,
+        .unavailable = voice.last_error[0] != '\0' ||
+            strcmp(voice.state, "disconnected") == 0,
+    };
+    if (voice.activating &&
+            strnlen(voice.activation_code, sizeof(voice.activation_code)) ==
+                MOSAIC_SETUP_XIAOZHI_CODE_DIGITS) {
+        memcpy(status->code, voice.activation_code, sizeof(status->code));
+    }
+    return ESP_OK;
+}
+#endif
 #endif
 
 static void main_restart_task(void *arg)
@@ -1178,6 +1202,14 @@ void app_main(void)
 #if CONFIG_APP_MATTER_HUB_CLAW
     ESP_ERROR_CHECK(app_claw_set_save_config_callback(main_save_claw_config, NULL));
     ESP_ERROR_CHECK(app_claw_set_network_ready_callback(main_network_ready, NULL));
+#elif CONFIG_APP_MATTER_HUB_NO_AGENT
+    const esp_err_t time_sync_err = cap_system_time_sync_service_start(
+        &(cap_system_time_sync_service_config_t) {
+            .network_ready = main_network_ready,
+        });
+    if (time_sync_err != ESP_OK) {
+        ESP_LOGW(TAG, "Time sync service failed to start: %s", esp_err_to_name(time_sync_err));
+    }
 #endif
 #if CONFIG_APP_MATTER_HUB_XIAOZHI
 #if CONFIG_ESP_BOARD_ESP_MOSAICO && CONFIG_ESP_BOARD_DEV_AUDIO_CODEC_SUPPORT
@@ -1258,6 +1290,9 @@ void app_main(void)
 #endif
 
 #if CONFIG_APP_CLAW_MOSAIC_GSP_ENABLE
+#if CONFIG_APP_MATTER_HUB_XIAOZHI
+    ESP_ERROR_CHECK(mosaic_setup_configure_xiaozhi(main_get_xiaozhi_pairing));
+#endif
     ESP_ERROR_CHECK(mosaico_ui_start());
 #endif
 #if CONFIG_APP_THREAD_BORDER_ROUTER_ENABLE

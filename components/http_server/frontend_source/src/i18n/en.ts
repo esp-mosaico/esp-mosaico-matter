@@ -415,7 +415,12 @@ export const en = {
   matterRenameName: 'Device name',
   matterRenameRoom: 'Room',
   matterRemove: 'Remove',
-  matterRemoveConfirm: 'Unpair this node and remove all of its devices?',
+  matterRemoveConfirm: 'Both choices remove the entire Matter node and all of its devices from the Hub.',
+  matterRemoveUnpair: 'Unpair and remove',
+  matterRemoveOnly: 'Remove only',
+  matterRemoveOnlyHint: 'With Remove only, the device may still retain its pairing with the Hub.',
+  matterRemovePending: 'Removing device…',
+  matterRemoveWaiting: 'Still processing…',
   matterCommission: 'Commission device',
   matterSetupCode: 'Pairing code',
   matterSetupCodeHint:

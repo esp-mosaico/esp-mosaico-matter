@@ -37,6 +37,9 @@ static const char *TAG = "mosaico_ui";
 #define SCREEN_CMD_SLEEP  (1U << 0)
 #define SCREEN_CMD_WAKE   (1U << 1)
 #define SCREEN_CMD_REARM  (1U << 2)
+#if MOSAICO_UI_WITH_XIAOZHI
+#define SCREEN_CMD_XIAOZHI_CHAT (1U << 3)
+#endif
 #define SCREEN_PAUSE_TIMEOUT_MS 1500U
 #define SCREEN_POWER_TASK_STACK 4096U
 
@@ -239,6 +242,22 @@ static void screen_power_task(void *arg)
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const uint32_t cmd = atomic_exchange(&s_screen_cmd, 0U);
+#if MOSAICO_UI_WITH_XIAOZHI
+        const char *initial_app = NULL;
+        if ((cmd & SCREEN_CMD_XIAOZHI_CHAT) != 0U &&
+                atomic_load(&s_hub_presenter_active) &&
+                mosaic_system_flow_initial_app(&s_system_flow, &initial_app) == ESP_OK &&
+                strcmp(initial_app, mosaic_app_root()->name) == 0) {
+            screen_apply_wake();
+            if (!atomic_load(&s_screen_asleep) && display_service_panel_enabled()) {
+                const esp_err_t err = mosaic_loader_request_xiaozhi_chat();
+                if (err != ESP_OK) {
+                    ESP_LOGW(TAG, "open XiaoZhi chat failed: %s", esp_err_to_name(err));
+                }
+            }
+            continue;
+        }
+#endif
         /* Wake wins over a stale idle-timer SLEEP posted in the same batch. */
         if ((cmd & (SCREEN_CMD_WAKE | SCREEN_CMD_REARM)) != 0U) {
             screen_apply_wake();
@@ -270,7 +289,9 @@ esp_err_t mosaic_system_configure(const mosaic_system_ops_t *ops)
 static void on_camera_availability(char slot, bool available, void *user_ctx)
 {
     (void)user_ctx;
+#if !MOSAIC_HUB_QUICK_SETTINGS
     mosaic_hub_request_quick_slot_camera(slot, available);
+#endif
     if (!available) {
         return;
     }
@@ -317,6 +338,19 @@ esp_err_t mosaico_ui_open_ai_create(void)
         return ESP_ERR_NOT_FOUND;
     }
     return mosaic_loader_request(app);
+#else
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+esp_err_t mosaico_ui_open_xiaozhi_chat(void)
+{
+#if MOSAICO_UI_WITH_XIAOZHI
+    if (s_screen_task == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    screen_post(SCREEN_CMD_XIAOZHI_CHAT, false);
+    return ESP_OK;
 #else
     return ESP_ERR_NOT_SUPPORTED;
 #endif

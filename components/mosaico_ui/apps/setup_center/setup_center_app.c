@@ -42,6 +42,13 @@
 #define SETUP_PAGE_LLM      3U
 #define SETUP_PAGE_DONE     4U
 #define SETUP_PAGE_INTEGRATIONS 5U
+#if MOSAICO_UI_WITH_XIAOZHI
+#define SETUP_PAGE_XIAOZHI 6U
+#define SETUP_PAGE_LAST SETUP_PAGE_XIAOZHI
+#define SETUP_XIAOZHI_POLL_US 250000LL
+#else
+#define SETUP_PAGE_LAST SETUP_PAGE_INTEGRATIONS
+#endif
 #define SETUP_NETWORK_MOCK_COUNT 10U
 #define SETUP_PASSWORD_MIN  8U
 #define SETUP_PROGRESS_COUNT 12U
@@ -110,6 +117,10 @@ typedef struct {
     bool network_configured;
     bool network_skipped;
     bool network_newly_connected;
+#if MOSAICO_UI_WITH_XIAOZHI
+    int64_t xiaozhi_poll_at;
+    mosaic_setup_xiaozhi_pairing_t xiaozhi_pairing;
+#endif
     bool wechat_configured;
     bool wechat_skipped;
     setup_wechat_intent_t wechat_intent;
@@ -157,6 +168,9 @@ typedef struct {
 } setup_center_state_t;
 
 static const char *TAG = "setup_center";
+#if MOSAICO_UI_WITH_XIAOZHI
+static mosaic_setup_xiaozhi_status_cb_t s_xiaozhi_get_status;
+#endif
 static mosaic_setup_app_request_cb_t s_app_request;
 static void *s_app_request_ctx;
 /* Keep the nonzero sentinel separate so the large state can live in PSRAM BSS. */
@@ -1047,7 +1061,7 @@ static bool setup_navigation_allowed(int64_t now_us)
 
 static bool setup_push(uint16_t page, bool animated, int64_t now_us)
 {
-    if (s_setup.ui == NULL || page > SETUP_PAGE_INTEGRATIONS ||
+    if (s_setup.ui == NULL || page > SETUP_PAGE_LAST ||
             !setup_navigation_allowed(now_us)) {
         return false;
     }
@@ -1074,7 +1088,7 @@ static bool setup_pop(uint16_t landing_page, int64_t now_us)
     return true;
 }
 
-static void setup_open_network(int64_t now_us)
+static void setup_prepare_network(int64_t now_us)
 {
     const bool backend = mosaic_settings_wifi_backend_available();
     mosaic_settings_network_t network = {0};
@@ -1105,6 +1119,11 @@ static void setup_open_network(int64_t now_us)
         }
     }
     setup_network_render();
+}
+
+static void setup_open_network(int64_t now_us)
+{
+    setup_prepare_network(now_us);
     (void)setup_push(SETUP_PAGE_NETWORK, true, now_us);
 }
 
@@ -1496,13 +1515,112 @@ static void setup_finish_onboarding(int64_t now_us)
     (void)setup_push(SETUP_PAGE_DONE, true, now_us);
 }
 
+#if MOSAICO_UI_WITH_XIAOZHI
+static bool setup_xiaozhi_code_valid(const char *code)
+{
+    for (size_t i = 0; i < MOSAIC_SETUP_XIAOZHI_CODE_DIGITS; ++i) {
+        if (code[i] < '0' || code[i] > '9') {
+            return false;
+        }
+    }
+    return code[MOSAIC_SETUP_XIAOZHI_CODE_DIGITS] == '\0';
+}
+#endif
+
+mosaic_setup_xiaozhi_pairing_t mosaic_setup_get_xiaozhi_pairing(void)
+{
+    mosaic_setup_xiaozhi_pairing_t pairing = { .message = "XiaoZhi unavailable" };
+#if MOSAICO_UI_WITH_XIAOZHI
+    mosaic_setup_xiaozhi_status_t status = {0};
+    if (s_xiaozhi_get_status == NULL || s_xiaozhi_get_status(&status) != ESP_OK) {
+        return pairing;
+    }
+    if (!status.wifi_connected) {
+        pairing.message = "Connect to Wi-Fi to get a code";
+    } else if (status.paired) {
+        pairing.paired = true;
+        pairing.message = "";
+    } else if (setup_xiaozhi_code_valid(status.code)) {
+        memcpy(pairing.code, status.code, sizeof(pairing.code));
+        pairing.message = "";
+    } else if (!status.unavailable) {
+        pairing.message = "Waiting for pairing code";
+    }
+#endif
+    return pairing;
+}
+
+#if MOSAICO_UI_WITH_XIAOZHI
+static void setup_xiaozhi_refresh(int64_t now_us)
+{
+    if (now_us < s_setup.xiaozhi_poll_at) {
+        return;
+    }
+    s_setup.xiaozhi_poll_at = now_us + SETUP_XIAOZHI_POLL_US;
+
+    const mosaic_setup_xiaozhi_pairing_t pairing = mosaic_setup_get_xiaozhi_pairing();
+    if (pairing.paired == s_setup.xiaozhi_pairing.paired &&
+            pairing.message == s_setup.xiaozhi_pairing.message &&
+            strcmp(pairing.code, s_setup.xiaozhi_pairing.code) == 0) {
+        return;
+    }
+    const bool show_code = pairing.code[0] != '\0';
+    const bool show_status = pairing.message[0] != '\0';
+    const esp_gsp_err_t code_err = show_code ? esp_gsp_set_text(
+        s_setup.ui, GSP_BIND_SETUP_XIAOZHI_CODE, pairing.code) : ESP_GSP_OK;
+    const esp_gsp_err_t status_err = show_status ? esp_gsp_set_text(
+        s_setup.ui, GSP_BIND_SETUP_XIAOZHI_STATUS, pairing.message) : ESP_GSP_OK;
+    const esp_gsp_err_t code_visible_err = esp_gsp_set_visible(
+        s_setup.ui, GSP_BIND_SETUP_XIAOZHI_CODE_VISIBLE, show_code && code_err == ESP_GSP_OK);
+    const esp_gsp_err_t status_visible_err = esp_gsp_set_visible(
+        s_setup.ui, GSP_BIND_SETUP_XIAOZHI_STATUS_VISIBLE, show_status && status_err == ESP_GSP_OK);
+    const esp_gsp_err_t pairing_err = esp_gsp_set_visible(
+        s_setup.ui, GSP_BIND_SETUP_XIAOZHI_PAIRING_VISIBLE, !pairing.paired);
+    const esp_gsp_err_t continue_err = esp_gsp_set_visible(
+        s_setup.ui, GSP_BIND_SETUP_XIAOZHI_CONTINUE_VISIBLE, pairing.paired);
+    if (code_err == ESP_GSP_OK && status_err == ESP_GSP_OK &&
+            code_visible_err == ESP_GSP_OK && status_visible_err == ESP_GSP_OK &&
+            pairing_err == ESP_GSP_OK && continue_err == ESP_GSP_OK) {
+        s_setup.xiaozhi_pairing = pairing;
+    } else {
+        /* The render queue may have accepted a subset of the updates. */
+        s_setup.xiaozhi_pairing.message = NULL;
+    }
+}
+
+static void setup_open_xiaozhi(int64_t now_us)
+{
+    if (setup_push(SETUP_PAGE_XIAOZHI, true, now_us)) {
+        setup_network_list_park();
+        s_setup.xiaozhi_poll_at = 0;
+        s_setup.xiaozhi_pairing.message = NULL;
+        setup_xiaozhi_refresh(now_us);
+    }
+}
+
+static bool setup_xiaozhi_back(int64_t now_us)
+{
+    if (s_setup.page != SETUP_PAGE_XIAOZHI) {
+        return false;
+    }
+    if (setup_pop(SETUP_PAGE_NETWORK, now_us)) {
+        setup_prepare_network(now_us);
+    }
+    return true;
+}
+#endif
+
 static void setup_advance_after_network(int64_t now_us)
 {
     if (s_setup.mode == MOSAIC_SETUP_MODE_ONBOARDING) {
         if (setup_claw_agent()) {
             setup_open_wechat(now_us, SETUP_WECHAT_ENTRY_ONBOARDING);
         } else {
+#if MOSAICO_UI_WITH_XIAOZHI
+            setup_open_xiaozhi(now_us);
+#else
             setup_finish_onboarding(now_us);
+#endif
         }
     } else {
         setup_overview_render();
@@ -1528,7 +1646,13 @@ static bool setup_center_back(
     esp_gsp_handle_t ui, int64_t timestamp_us)
 {
     (void)ui;
+#if MOSAICO_UI_WITH_XIAOZHI
+    if (setup_xiaozhi_back(timestamp_us)) {
+        return true;
+    }
+#else
     (void)timestamp_us;
+#endif
     return setup_return_to_requester();
 }
 
@@ -1543,8 +1667,19 @@ static void setup_handle_call(const mosaic_event_t *event)
             s_setup.onboarding_complete = true;
             s_setup.wechat_skipped = !s_setup.wechat_configured;
         }
+#if MOSAICO_UI_WITH_XIAOZHI
+        if (s_setup.mode == MOSAIC_SETUP_MODE_ONBOARDING &&
+                s_setup.page == SETUP_PAGE_XIAOZHI) {
+            s_setup.onboarding_complete = true;
+        }
+#endif
         (void)setup_return_to_requester();
         break;
+#if MOSAICO_UI_WITH_XIAOZHI
+    case GSP_ACT_ID_SETUP_XIAOZHI_BACK:
+        (void)setup_xiaozhi_back(now_us);
+        break;
+#endif
     case GSP_ACT_ID_SETUP_OVERVIEW_NETWORK:
         if (s_setup.page == s_setup.overview_page) {
             setup_open_network(now_us);
@@ -1765,6 +1900,12 @@ static uint8_t setup_operation_progress(int64_t now_us)
 
 static void setup_step(int64_t now_us)
 {
+#if MOSAICO_UI_WITH_XIAOZHI
+    if (s_setup.page == SETUP_PAGE_XIAOZHI) {
+        setup_xiaozhi_refresh(now_us);
+        return;
+    }
+#endif
     setup_wechat_apply_model(now_us);
     setup_network_apply_model(now_us);
     if (s_setup.page == SETUP_PAGE_WECHAT &&
@@ -2101,6 +2242,21 @@ esp_err_t mosaic_setup_configure_app_request(
     s_app_request_ctx = user_ctx;
     SETUP_MODEL_UNLOCK();
     return ESP_OK;
+}
+
+esp_err_t mosaic_setup_configure_xiaozhi(
+    mosaic_setup_xiaozhi_status_cb_t get_status)
+{
+#if MOSAICO_UI_WITH_XIAOZHI
+    if (get_status == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    s_xiaozhi_get_status = get_status;
+    return ESP_OK;
+#else
+    (void)get_status;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
 }
 
 const mosaic_app_descriptor_t mosaic_setup_center_app = {

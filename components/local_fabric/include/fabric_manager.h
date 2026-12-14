@@ -145,6 +145,12 @@ esp_err_t fabric_manager_remove_device(fabric_manager_handle_t manager,
                                 fabric_core_request_id_t *out_request_id,
                                 fabric_core_request_completion_cb_t completion_cb,
                                 void *user_ctx);
+/** Removes the Matter node containing the resolved device from local records. */
+esp_err_t fabric_manager_forget_device(fabric_manager_handle_t manager,
+                                      fabric_manager_device_id_t device_id,
+                                      fabric_core_request_id_t *out_request_id,
+                                      fabric_core_request_completion_cb_t completion_cb,
+                                      void *user_ctx);
 
 #ifdef __cplusplus
 }

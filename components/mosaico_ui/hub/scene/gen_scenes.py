@@ -40,6 +40,7 @@ from scene_common import (  # noqa: E402
     explicit_charset,
     shared_charset,
 )
+from quick_settings import build_quick_settings, write_quick_hit_regions  # noqa: E402
 
 
 def _clock_hand(parent, name, size, color, sweep, angle):
@@ -102,6 +103,7 @@ BOLD = DEJAVU_SANS_BOLD
 MOSAIC = FONT
 ASSETS = '../../common/assets'
 WITH_THREAD_BR = os.environ.get('MOSAIC_HUB_THREAD_BR', '1') == '1'
+WITH_QUICK_SETTINGS = os.environ.get('MOSAIC_HUB_QUICK_SETTINGS') == '1'
 
 _AGENT_SHORTCUTS = {
     'claw': ('claw', 'CLAW', 'app_ai_create'),
@@ -165,21 +167,27 @@ HUB_IMAGES = [
     (f'{ASSETS}/icons/skills.png', 118, 118),
     *[(f'{ASSETS}/control_center/{name}.png', width, height)
       for name, width, height in (
-          ('wifi', 44, 44), ('wifi_active', 44, 44),
-          ('airdrop', 44, 44), ('airdrop_active', 44, 44),
-          ('bt', 44, 44), ('bt_active', 44, 44),
-          ('batt', 44, 44), ('batt_active', 44, 44),
+          ('wifi', 44, 44), ('vibOn', 44, 44),
           *[(f'batt_{level}', 44, 44) for level in range(0, 5)],
           *[(f'batt_active_{level}', 44, 44) for level in range(0, 5)],
-          ('mpRing', 139, 139), ('prev', 48, 48),
-          ('pause', 48, 48), ('play', 48, 48), ('next', 48, 48),
-          ('bellOn', 44, 44), ('bellOff', 44, 44),
-          ('vibOn', 44, 44), ('vibOn_active', 44, 44),
           ('slotL', 94, 94), ('slotR', 94, 94),
-          ('slot_camera', 72, 72),
           ('sunSemi_active', 48, 48), ('soundLow_active', 48, 48),
       )],
 ]
+if not WITH_QUICK_SETTINGS:
+    HUB_IMAGES.extend(
+        (f'{ASSETS}/control_center/{name}.png', width, height)
+        for name, width, height in (
+            ('wifi_active', 44, 44),
+            ('airdrop', 44, 44), ('airdrop_active', 44, 44),
+            ('bt', 44, 44), ('bt_active', 44, 44),
+            ('batt', 44, 44), ('batt_active', 44, 44),
+            ('mpRing', 139, 139), ('prev', 48, 48),
+            ('pause', 48, 48), ('play', 48, 48), ('next', 48, 48),
+            ('bellOn', 44, 44), ('bellOff', 44, 44),
+            ('vibOn_active', 44, 44), ('slot_camera', 72, 72),
+        )
+    )
 
 CHARGE_ROWS = (
     '0:180,200,220;20:160,180,200,220;40:140,160,180,200;'
@@ -762,7 +770,10 @@ def build_hub_objects():
     quick_main = len(objs)
     objs.append(layer(drawer, 0, 0, CONTENT_W, CONTENT_H,
                       name='quick_main'))
-    build_quick_content(objs, quick_main)
+    if WITH_QUICK_SETTINGS:
+        build_quick_settings(objs, quick_main, ASSETS)
+    else:
+        build_quick_content(objs, quick_main)
 
     # Physical insertion prelude. Both strips are authored so the hardware
     # event can select its actual port.
@@ -829,6 +840,8 @@ def write_scene(path: Path, screen: str, objects):
 def main():
     objects = build_hub_objects()
     write_scene(scene_out_path(HERE, 'mosaic_hub_480.json'), 'mosaic_hub', objects)
+    if len(sys.argv) > 1:
+        write_quick_hit_regions(Path(sys.argv[1]))
 
     print(f'generated {len(objects)} objects in one hub scene')
 

@@ -20,9 +20,7 @@ WELCOME_IMAGES = (("bodyDim.png", 188, 198),
                   ("guideBottom.png", 269, 180),
                   ("hand.png", 69, 70),
                   ("arrow_down.png", 35, 80),
-                  ("arrow_up.png", 35, 80),
-                  ("arrow_right.png", 80, 35),
-                  ("arrow_left_small.png", 56, 25))
+                  ("arrow_up.png", 35, 80))
 WELCOME_GLYPH_SEED = (
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
     "abcdefghijklmnopqrstuvwxyz"
@@ -38,7 +36,11 @@ def root(callback="welcome_next"):
         "w": 480, "h": 480, "bg_color": "#060606", "radius": 0,
     }
     if callback:
-        obj["callback"] = callback
+        # Reserve the exit ID on pages that only advance when tapped.
+        obj["events"] = [
+            {"event": "none", "action": "call", "target_name": "welcome_exit"},
+            {"event": "click", "action": "call", "target_name": callback},
+        ]
     return obj
 
 
@@ -90,13 +92,6 @@ def scene_intro():
     ]
 
 
-def _show_claw_guide():
-    raw = os.environ.get("MOSAIC_HUB_AGENT")
-    if raw is None:
-        return True
-    return raw.strip() == "claw"
-
-
 def scene_keys():
     orange = "#FF4C01"
     white = "#FCFCFF"
@@ -107,12 +102,14 @@ def scene_keys():
         label(331, 62, 145, 28, "Single-click", 18, orange),
         label(295, 88, 181, 36, "Sleep/Go back", 24, white),
     ]
-    if _show_claw_guide():
+    agent = os.environ.get("MOSAIC_HUB_AGENT", "claw").strip()
+    long_press_title = {"claw": "Chat with Claw", "xiaozhi": "Talk to XiaoZhi"}.get(agent)
+    if long_press_title:
         objs.extend([
             {"type": "container", "parent": 0, "x": 295, "y": 125,
              "w": 32, "h": 12, "bg_color": orange, "radius": 6},
             label(331, 122, 145, 28, "Long-press", 18, orange),
-            label(295, 148, 181, 36, "Chat with Claw", 24, white),
+            label(295, 148, 181, 36, long_press_title, 24, white),
         ])
     objs.extend([
         label(12, 403, 170, 25, "Boot Key", 18, orange),
@@ -136,41 +133,19 @@ def scene_g1():
 
 
 def scene_g2():
-    return [root(), *gesture_header("Swipe up", "Back to Home"),
-            image(106, 179, 269, 180, "guideBottom.png"),
-            marker(214, 325, 52, 4),
-            image({"default": 223, "min": 222, "max": 224},
-                  {"default": 245, "min": 189, "max": 245}, 35, 80,
-                  "arrow_up.png", name="gesture_arrow"),
-            image({"default": 264, "min": 263, "max": 265},
-                  {"default": 330, "min": 274, "max": 330}, 69, 70,
-                  "hand.png", name="gesture_hand"), skip_button()]
-
-
-def scene_g4():
     return [
-        root(None), *gesture_header("Swipe left/right", "Switch screens"),
+        root(None), *gesture_header("Swipe up", "Back to Home"),
         image(106, 179, 269, 180, "guideBottom.png"),
-        {"type": "layer", "parent": 0,
-         "x": {"default": 176, "min": 148, "max": 176},
-         "y": {"default": 246, "min": 245, "max": 247},
-         "w": 56, "h": 25, "hidden": False,
-         "bind": "gesture_arrow_left_visible", "name": "gesture_arrow_left"},
-        {"type": "image", "parent": 4, "x": 0, "y": 0, "w": 56,
-         "h": 25, "image": "assets/arrow_left_small.png"},
-        {"type": "layer", "parent": 0,
-         "x": {"default": 232, "min": 232, "max": 272},
-         "y": {"default": 240, "min": 239, "max": 241},
-         "w": 80, "h": 35, "hidden": True,
-         "bind": "gesture_arrow_right_visible", "name": "gesture_arrow_right"},
-        {"type": "image", "parent": 6, "x": 0, "y": 0, "w": 80,
-         "h": 35, "image": "assets/arrow_right.png"},
-        image({"default": 206, "min": 178, "max": 246},
-              {"default": 280, "min": 279, "max": 281}, 69, 70,
+        marker(214, 325, 52, 4),
+        image({"default": 223, "min": 222, "max": 224},
+              {"default": 245, "min": 189, "max": 245}, 35, 80,
+              "arrow_up.png", name="gesture_arrow"),
+        image({"default": 264, "min": 263, "max": 265},
+              {"default": 330, "min": 274, "max": 330}, 69, 70,
               "hand.png", name="gesture_hand"),
-        {"type": "button", "parent": 0, "x": 64, "y": 356,
-         "w": 354, "h": 88, "text": "Get Started!", "font_size": 30,
-         "bg_color": "#FF4C01", "fg_color": "#FCFCFF", "radius": 44,
+        {"type": "button", "parent": 0, "x": 64, "y": 400,
+         "w": 354, "h": 64, "text": "Get Started!", "font_size": 30,
+         "bg_color": "#FF4C01", "fg_color": "#FCFCFF", "radius": 32,
          "callback": "welcome_exit"},
     ]
 
@@ -180,7 +155,6 @@ SCENES = {
     "welcome_keys": scene_keys,
     "welcome_g1": scene_g1,
     "welcome_g2": scene_g2,
-    "welcome_g4": scene_g4,
 }
 
 

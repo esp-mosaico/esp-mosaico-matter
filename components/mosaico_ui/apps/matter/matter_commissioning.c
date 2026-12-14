@@ -10,6 +10,9 @@
 #include <string.h>
 
 #include "matter_binds.h"
+#if MOSAIC_HUB_QUICK_SETTINGS
+#include "matter_objects.h"
+#endif
 #include "mosaic_app_catalog.h"
 #include "mosaic_camera.h"
 #include "mosaic_hub_actions.h"
@@ -38,6 +41,10 @@ typedef struct {
     fabric_core_handle_t core;
     char progress[96];
     bool scanning;
+#if MOSAIC_HUB_QUICK_SETTINGS
+    bool torch_drawn;
+    mosaic_camera_flash_status_t torch;
+#endif
     bool completion_pending;
     esp_err_t completion_error;
 #if defined(ESP_PLATFORM)
@@ -428,6 +435,9 @@ void matter_commissioning_reset(void)
 {
     s_commission.progress[0] = '\0';
     s_commission.scanning = false;
+#if MOSAIC_HUB_QUICK_SETTINGS
+    s_commission.torch_drawn = false;
+#endif
     s_commission.completion_pending = false;
 #if defined(ESP_PLATFORM)
     portENTER_CRITICAL(&s_commission.code_lock);
@@ -436,6 +446,42 @@ void matter_commissioning_reset(void)
     portEXIT_CRITICAL(&s_commission.code_lock);
 #endif
 }
+
+#if MOSAIC_HUB_QUICK_SETTINGS
+void matter_commissioning_refresh_torch(esp_gsp_handle_t ui)
+{
+    const mosaic_camera_flash_status_t status = s_commission.scanning
+        ? mosaic_camera_get_flash_status() : (mosaic_camera_flash_status_t){0};
+    if (s_commission.torch_drawn &&
+        status.ready == s_commission.torch.ready &&
+        status.enabled == s_commission.torch.enabled &&
+        status.pending == s_commission.torch.pending) {
+        return;
+    }
+    const bool lit = status.ready && status.enabled;
+    const esp_gsp_err_t enabled = esp_gsp_component_set_enabled(
+        ui, GSP_OBJ_KEY_MATTER_SCAN_TORCH, status.ready && !status.pending);
+    const esp_gsp_err_t color = esp_gsp_set_color(
+        ui, GSP_BIND_MATTER_SCAN_TORCH_COLOR, lit ? 0xFA60U : status.ready ? 0x39E7U : 0x2124U);
+    const esp_gsp_err_t on = esp_gsp_set_visible(ui, GSP_BIND_MATTER_SCAN_TORCH_ON_VISIBLE, lit);
+    const esp_gsp_err_t off = esp_gsp_set_visible(ui, GSP_BIND_MATTER_SCAN_TORCH_OFF_VISIBLE, !lit);
+    s_commission.torch_drawn =
+        enabled == ESP_GSP_OK && color == ESP_GSP_OK && on == ESP_GSP_OK && off == ESP_GSP_OK;
+    s_commission.torch = status;
+}
+
+void matter_commissioning_toggle_torch(esp_gsp_handle_t ui)
+{
+    if (!s_commission.scanning) {
+        return;
+    }
+    const mosaic_camera_flash_status_t status = mosaic_camera_get_flash_status();
+    if (status.ready && !status.pending) {
+        (void)mosaic_camera_set_flash_enabled(!status.enabled);
+    }
+    matter_commissioning_refresh_torch(ui);
+}
+#endif
 
 void matter_commissioning_start_scan(esp_gsp_handle_t ui)
 {
@@ -452,6 +498,9 @@ void matter_commissioning_start_scan(esp_gsp_handle_t ui)
         esp_gsp_set_visible(ui, GSP_BIND_MATTER_CAMERA_MISSING_VISIBLE, true);
     }
 #endif
+#if MOSAIC_HUB_QUICK_SETTINGS
+    matter_commissioning_refresh_torch(ui);
+#endif
 }
 
 void matter_commissioning_stop_scan(esp_gsp_handle_t ui)
@@ -460,8 +509,14 @@ void matter_commissioning_stop_scan(esp_gsp_handle_t ui)
 #if defined(ESP_PLATFORM)
     mosaic_camera_stop(ui);
     matter_qr_stop();
+    portENTER_CRITICAL(&s_commission.code_lock);
+    s_commission.scanned_code_pending = false;
+    portEXIT_CRITICAL(&s_commission.code_lock);
 #else
     (void)ui;
+#endif
+#if MOSAIC_HUB_QUICK_SETTINGS
+    matter_commissioning_refresh_torch(ui);
 #endif
 }
 

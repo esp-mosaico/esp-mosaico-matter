@@ -19,8 +19,10 @@ trap 'rm -rf "$OUT"' EXIT
     --profile "$PROFILE" -o "$OUT"
 
 mkdir -p "$GENERATED_DIR"
+# Bundle member order must match the font indices emitted by gspc build.
+mapfile -t FONT_FILES < <(printf '%s\n' "$OUT"/${STEM}_font*.gfb | sort -V)
 "$GSPC" bundle -o "$GENERATED_DIR/${STEM}.gspb" \
-    "$OUT/${STEM}.gsb" "$OUT"/${STEM}_font*.gfb \
+    "$OUT/${STEM}.gsb" "${FONT_FILES[@]}" \
     $(if [[ -f "$OUT/${STEM}.grb" ]]; then echo "$OUT/${STEM}.grb"; fi)
 
 cp "$OUT/${STEM}_binds.h" "$GENERATED_DIR/${STEM}_binds.h"

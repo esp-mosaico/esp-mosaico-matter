@@ -13,11 +13,11 @@
 #include "bq27220.h"
 #include "esp_check.h"
 #include "esp_log.h"
-#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 #define MOSAIC_BATTERY_SAMPLE_MS 5000U
+#define MOSAIC_BATTERY_TASK_STACK 4096U
 #define MOSAIC_BATTERY_CHARGE_ON_MA 8
 #define MOSAIC_BATTERY_CHARGE_CONFIRM_SAMPLES 3U
 #define MOSAIC_BATTERY_LOW_SHUTDOWN_SOC 2U
@@ -29,10 +29,9 @@
 #define MOSAIC_BATTERY_MAX_VALID_MV 5000U
 
 static const char *TAG = "mosaic_battery";
-static esp_timer_handle_t s_timer;
+static TaskHandle_t s_sampler_task;
 static portMUX_TYPE s_sample_lock = portMUX_INITIALIZER_UNLOCKED;
 static mosaic_settings_battery_t s_sample;
-static bool s_sample_valid;
 static bool s_charging_latched;
 static bool s_charge_candidate;
 static uint8_t s_charge_candidate_samples;
@@ -228,63 +227,46 @@ static bool battery_changed(const mosaic_settings_battery_t *a,
            a->state_of_health != b->state_of_health;
 }
 
-static void sample_and_publish(bool force)
+static void sample_and_publish(void)
 {
     mosaic_settings_battery_t sample = {0};
     if (!read_battery(&sample)) {
-        portENTER_CRITICAL(&s_sample_lock);
-        const bool have_last = s_sample_valid;
-        mosaic_settings_battery_t published = s_sample;
-        portEXIT_CRITICAL(&s_sample_lock);
-        if (force && !have_last) {
-            mosaic_settings_notify_battery(&(mosaic_settings_battery_t){0});
-        } else if (force && have_last) {
-            mosaic_settings_notify_battery(&published);
-        }
         return;
     }
 
-    bool publish = force;
     portENTER_CRITICAL(&s_sample_lock);
-    if (!s_sample_valid || battery_changed(&s_sample, &sample)) {
-        publish = true;
-    }
+    const bool publish = battery_changed(&s_sample, &sample);
     if (publish) {
         s_sample = sample;
-        s_sample_valid = true;
     }
-    mosaic_settings_battery_t published = s_sample;
     portEXIT_CRITICAL(&s_sample_lock);
     if (publish) {
-        mosaic_settings_notify_battery(&published);
+        mosaic_settings_notify_battery(&sample);
     }
     battery_low_shutdown_check(&sample);
 }
 
-static void battery_timer_cb(void *arg)
+static void battery_sampler_task(void *arg)
 {
     (void)arg;
-    sample_and_publish(false);
+    ESP_LOGI(TAG, "sampler started at %u ms",
+             (unsigned)MOSAIC_BATTERY_SAMPLE_MS);
+    for (;;) {
+        sample_and_publish();
+        vTaskDelay(pdMS_TO_TICKS(MOSAIC_BATTERY_SAMPLE_MS));
+    }
 }
 
 esp_err_t mosaic_battery_platform_start(void)
 {
-    if (s_timer != NULL) {
+    if (s_sampler_task != NULL) {
         return ESP_OK;
     }
-    const esp_timer_create_args_t args = {
-        .callback = battery_timer_cb,
-        .name = "mosaic_batt",
-    };
-    ESP_RETURN_ON_ERROR(esp_timer_create(&args, &s_timer), TAG,
-                        "create sampler");
-    sample_and_publish(true);
-    ESP_RETURN_ON_ERROR(
-        esp_timer_start_periodic(
-            s_timer, (uint64_t)MOSAIC_BATTERY_SAMPLE_MS * 1000ULL),
-        TAG, "start sampler");
-    ESP_LOGI(TAG, "sampler started at %u ms",
-             (unsigned)MOSAIC_BATTERY_SAMPLE_MS);
+    ESP_RETURN_ON_FALSE(
+        xTaskCreate(battery_sampler_task, "mosaic_batt",
+                    MOSAIC_BATTERY_TASK_STACK, NULL,
+                    tskIDLE_PRIORITY + 1, &s_sampler_task) == pdPASS,
+        ESP_ERR_NO_MEM, TAG, "create sampler task");
     return ESP_OK;
 }
 
@@ -294,13 +276,7 @@ esp_err_t mosaic_battery_platform_get(
     ESP_RETURN_ON_FALSE(ret_battery != NULL, ESP_ERR_INVALID_ARG, TAG,
                         "invalid output");
     portENTER_CRITICAL(&s_sample_lock);
-    if (s_sample_valid) {
-        *ret_battery = s_sample;
-        portEXIT_CRITICAL(&s_sample_lock);
-        return ESP_OK;
-    }
+    *ret_battery = s_sample;
     portEXIT_CRITICAL(&s_sample_lock);
-    memset(ret_battery, 0, sizeof(*ret_battery));
-    (void)read_battery(ret_battery);
     return ESP_OK;
 }

@@ -27,6 +27,12 @@ typedef struct {
 esp_err_t mosaic_loader_init(const mosaic_loader_config_t* config);
 esp_err_t mosaic_loader_start_hub(void);
 esp_err_t mosaic_loader_request(const mosaic_app_descriptor_t* app);
+#if MOSAIC_HUB_QUICK_SETTINGS
+esp_err_t mosaic_loader_request_matter_scan(void);
+#endif
+#if MOSAICO_UI_WITH_XIAOZHI
+esp_err_t mosaic_loader_request_xiaozhi_chat(void);
+#endif
 /** Thread-safe physical/UI Back request. Child StackViews pop before App exit. */
 esp_err_t mosaic_loader_request_back(void);
 esp_err_t mosaic_loader_invalidate_app(uint16_t app_id, uint32_t revision);

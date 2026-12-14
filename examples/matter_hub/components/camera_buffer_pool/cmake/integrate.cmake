@@ -31,8 +31,52 @@ function(camera_pool_finish NAME)
     list(REMOVE_ITEM _sources "${_camera_source}")
     set_property(TARGET ${_camera_lib} PROPERTY SOURCES "${_sources}")
     target_sources(${_camera_lib} PRIVATE "${_copy}")
-    target_link_libraries(${_camera_lib} PRIVATE ${_camera_pool_lib})
+    if(CONFIG_CAMERA_BUFFER_POOL_ENABLE)
+        target_link_libraries(${_camera_lib} PRIVATE ${_camera_pool_lib})
+    endif()
 endfunction()
+
+# Give the scanner the actual result of the GPIO write while keeping the
+# pinned BSP source untouched. Drivers without a flash retain their idle
+# behavior.
+macro(camera_report_flash_stop_errors)
+    camera_pool_replace([====[static void flash_gpio_set_off(mosaico_camera_handle_t camera)
+{
+    if (camera && camera->hardware.flash_io != GPIO_NUM_NC) {
+        gpio_set_level(camera->hardware.flash_io, 1);
+    }
+}]====] [====[static esp_err_t flash_gpio_set_off(mosaico_camera_handle_t camera)
+{
+    if (camera && camera->hardware.flash_io != GPIO_NUM_NC) {
+        return gpio_set_level(camera->hardware.flash_io, 1);
+    }
+    return ESP_OK;
+}]====] 1)
+    camera_pool_replace([====[    flash_gpio_set_off(camera);
+    return ESP_OK;
+}
+
+static]====] [====[    return flash_gpio_set_off(camera);
+}
+
+static]====] 1)
+    camera_pool_replace([====[    flash_gpio_set_off(camera);
+    xSemaphoreGive(camera->lock);
+    ESP_LOGD(TAG, "Flash disabled on GPIO%d", camera->hardware.flash_io);
+    return ESP_OK;]====] [====[    const esp_err_t ret = flash_gpio_set_off(camera);
+    xSemaphoreGive(camera->lock);
+    if (ret == ESP_OK) {
+        ESP_LOGD(TAG, "Flash disabled on GPIO%d", camera->hardware.flash_io);
+    }
+    return ret;]====] 1)
+endmacro()
+
+if(NOT CONFIG_CAMERA_BUFFER_POOL_ENABLE)
+    camera_pool_open(mosaico_module_camera "mosaico_camera.c")
+    camera_report_flash_stop_errors()
+    camera_pool_finish("mosaico_camera.c")
+    return()
+endif()
 
 idf_component_get_property(_camera_pool_lib camera_buffer_pool COMPONENT_LIB)
 idf_build_get_property(_camera_components BUILD_COMPONENTS)
@@ -96,6 +140,25 @@ camera_pool_replace([====[    const mosaico_module_mgr_slot_t slot = camera->inf
                         "release capture pool lease failed");
     const mosaico_module_mgr_slot_t slot = camera->info.slot;]====] 1)
 include("${CMAKE_CURRENT_LIST_DIR}/recovery_camera.cmake")
+if(MATTER_SCAN_FLASH_STATUS)
+    camera_report_flash_stop_errors()
+    camera_pool_replace([====[    } while (!atomic_compare_exchange_weak_explicit(
+        &camera->module_epoch, &previous, next, memory_order_release, memory_order_relaxed));
+}]====] [====[    } while (!atomic_compare_exchange_weak_explicit(
+        &camera->module_epoch, &previous, next, memory_order_release, memory_order_relaxed));
+    if (!available && flash_gpio_set_off(camera) != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to turn off flash on module removal");
+    }
+}]====] 1)
+    camera_pool_replace([====[    const esp_err_t ret = flash_gpio_set_on(camera);]====] [====[    const uint32_t epoch = atomic_load_explicit(&camera->module_epoch, memory_order_acquire);
+    esp_err_t ret = (epoch & 1U) && epoch == camera->initialized_epoch
+        ? flash_gpio_set_on(camera) : ESP_ERR_NOT_FOUND;
+    if (ret == ESP_OK &&
+        epoch != atomic_load_explicit(&camera->module_epoch, memory_order_acquire)) {
+        (void)flash_gpio_set_off(camera);
+        ret = ESP_ERR_NOT_FOUND;
+    }]====] 1)
+endif()
 camera_pool_finish("mosaico_camera.c")
 
 camera_pool_open(${_camera_video_component} "src/device/esp_video_dvp_device.c")

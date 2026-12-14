@@ -86,7 +86,7 @@ esp_err_t app_local_fabric_start(void)
 #if CONFIG_APP_THREAD_BORDER_ROUTER_ENABLE
         .get_thread_dataset = get_optional_thread_dataset,
 #endif
-        .skip_paa_and_cd_checks = false,
+        .skip_paa_and_cd_checks = true,
     };
 
     esp_err_t error = fabric_core_create(&config, &s_core);
